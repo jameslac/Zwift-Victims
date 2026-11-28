@@ -6,8 +6,8 @@ import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
 import { fetchZwiftRacingRider } from '../api/zwiftRacing';
 import type { ZwiftRacingRaceEntry, ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
-import { getActivityIdStr, mergeActivities, mergeRaces } from './raceHistory';
-import type { MergedRace } from './raceHistory';
+import { getActivityIdStr, mergeActivities, mergeRaces } from './rideHistory';
+import type { MergedRace } from './rideHistory';
 
 export type AsyncState<T> =
   | { status: 'loading' }
@@ -140,7 +140,7 @@ function loadActivitiesCached(
   return req;
 }
 
-export interface UseRiderRaceHistoryOptions {
+export interface UseRiderRideHistoryOptions {
   includeActivities?: boolean;
 }
 
@@ -148,9 +148,9 @@ export interface UseRiderRaceHistoryOptions {
  * Fetches ZwiftPower, ZwiftRacing, and optionally Zwift Core activities for a rider
  * and exposes both race-only (`mergedRaces`) and full-feed (`mergedActivities`) lists.
  */
-export function useRiderRaceHistory(
+export function useRiderRideHistory(
   riderId: number,
-  options: UseRiderRaceHistoryOptions = {},
+  options: UseRiderRideHistoryOptions = {},
 ): {
   zpState: AsyncState<ZwiftPowerRaceEntry[]>;
   zrState: AsyncState<ZwiftRacingRiderResponse>;

@@ -7,7 +7,7 @@ import ActivityDetailPage from './pages/ActivityDetailPage';
 import HomePage from './pages/HomePage';
 import LoginPage from './pages/LoginPage';
 import RaceDetailPage from './pages/RaceDetailPage';
-import RaceHistoryPage from './pages/RaceHistoryPage';
+import RideHistoryPage from './pages/RideHistoryPage';
 import VictimsPage from './pages/VictimsPage';
 
 export default function App() {
@@ -19,10 +19,10 @@ export default function App() {
             <AuthProvider>
               <Routes>
                 <Route path="/" element={<HomePage />} />
-                <Route path="/history" element={<RaceHistoryPage />} />
+                <Route path="/history" element={<RideHistoryPage />} />
                 <Route path="/victims" element={<VictimsPage />} />
                 <Route path="/riders/:riderId" element={<HomePage />} />
-                <Route path="/riders/:riderId/history" element={<RaceHistoryPage />} />
+                <Route path="/riders/:riderId/history" element={<RideHistoryPage />} />
                 <Route path="/races/:eventId" element={<RaceDetailPage />} />
                 <Route path="/riders/:riderId/races/:eventId" element={<RaceDetailPage />} />
                 <Route path="/activities/:activityId" element={<ActivityDetailPage />} />

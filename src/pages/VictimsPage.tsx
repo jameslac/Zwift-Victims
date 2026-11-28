@@ -4,14 +4,14 @@ import { AppHeader } from '../components/AppShell';
 import ZwiftVictimsSection from '../components/ZwiftVictimsSection';
 import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 
 export default function VictimsPage() {
   const { loading, profile, logout } = useAuth();
   const { units, setUnits } = useUnits(profile?.useMetric === false ? 'imperial' : 'metric');
   const { favorites, removeFavorite } = useFavorites();
 
-  const { zpState, zrState, mergedRaces } = useRiderRaceHistory(profile?.id ?? 0);
+  const { zpState, zrState, mergedRaces } = useRiderRideHistory(profile?.id ?? 0);
 
   if (loading) {
     return (

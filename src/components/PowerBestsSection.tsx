@@ -17,7 +17,7 @@ import {
 import type { PowerBestRow, PowerMetricUnit, PowerSeriesKey } from '../lib/powerBests';
 import { formatWeight } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
-import type { AsyncState } from '../lib/useRiderRaceHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 import SharePowerBestsModal from './SharePowerBestsModal';
 
 const MARKERS_STORAGE_KEY = 'zv.powerCurve.markedDurations';

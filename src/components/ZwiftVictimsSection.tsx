@@ -6,9 +6,9 @@ import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import type { FavoriteRider } from '../lib/FavoritesContext';
 import { computeHeadToHead } from '../lib/headToHead';
 import type { HeadToHeadOutcome } from '../lib/headToHead';
-import type { MergedRace } from '../lib/raceHistory';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
-import type { AsyncState } from '../lib/useRiderRaceHistory';
+import type { MergedRace } from '../lib/rideHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 
 function formatShortDate(sec: number | undefined): string {
   if (sec === undefined || sec === null || !Number.isFinite(sec)) return 'Unknown';
@@ -74,7 +74,7 @@ function VictimRow({
     zpState: friendZpState,
     zrState: friendZrState,
     mergedRaces: friendRaces,
-  } = useRiderRaceHistory(friend.id);
+  } = useRiderRideHistory(friend.id);
 
   const isLoading =
     profileZpState.status === 'loading' ||
