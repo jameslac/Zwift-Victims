@@ -177,7 +177,7 @@ When the Zwift Core API returns an activity or race result, it identifies routes
 
 ## 5. External Tool & Community Integrations
 
-Community external deep-dive views linked directly from Ride History card footers and the Race Detail Hero (`RaceExternalLinks` in [src/components/RaceUi.tsx](../src/components/RaceUi.tsx), URL builders in [src/lib/raceHistory.ts](../src/lib/raceHistory.ts)) whenever the required fields are available:
+Community external deep-dive views linked directly from Ride History card footers and the Race Detail Hero (`RaceExternalLinks` in [src/components/RaceUi.tsx](../src/components/RaceUi.tsx), URL builders in [src/lib/rideHistory.ts](../src/lib/rideHistory.ts)) whenever the required fields are available:
 
 | Site / Tool | URL Format | Required Identifier(s) |
 | :--- | :--- | :--- |

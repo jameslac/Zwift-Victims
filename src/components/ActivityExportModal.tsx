@@ -29,7 +29,7 @@ import type {
   SamplingIntervalSec,
   TelemetrySource,
 } from '../lib/fitTelemetry';
-import { formatDateTime, formatUnixSeconds } from '../lib/raceHistory';
+import { formatDateTime, formatUnixSeconds } from '../lib/rideHistory';
 
 type ItemProgressStatus =
   | { state: 'ready' }

@@ -8,8 +8,8 @@ import {
   buildZwiftToolsRaceReplayUrl,
   buildZwifterBikesRouteUrl,
   ordinal,
-} from '../lib/raceHistory';
-import type { ActivityType } from '../lib/raceHistory';
+} from '../lib/rideHistory';
+import type { ActivityType } from '../lib/rideHistory';
 
 export { AppHeader } from './AppShell';
 

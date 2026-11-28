@@ -23,8 +23,8 @@ import {
   ordinal,
   summarize,
   zpVal,
-} from '../lib/raceHistory';
-import type { ActivityType, AsyncState, MergedRace } from '../lib/raceHistory';
+} from '../lib/rideHistory';
+import type { ActivityType, AsyncState, MergedRace } from '../lib/rideHistory';
 import { formatDistance, formatDurationMs, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 import {
@@ -32,7 +32,7 @@ import {
   formatRiderName,
   useRiderProfile,
 } from '../lib/useRiderProfile';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 
 type ActivityTypeFilter = 'all' | ActivityType;
 
@@ -762,7 +762,7 @@ function MergedTab({
   );
 }
 
-function RiderRaceHistoryView({
+function RiderRideHistoryView({
   profile,
   isOwnProfile,
 }: {
@@ -780,7 +780,7 @@ function RiderRaceHistoryView({
     hasMoreActivities,
     loadingMoreActivities,
     loadMoreActivities,
-  } = useRiderRaceHistory(profile.id, {
+  } = useRiderRideHistory(profile.id, {
     includeActivities: true,
   });
 
@@ -851,7 +851,7 @@ function RiderRaceHistoryView({
   );
 }
 
-export default function RaceHistoryPage() {
+export default function RideHistoryPage() {
   const resolution = useRiderProfile();
 
   if (resolution.status === 'loading') {
@@ -901,7 +901,7 @@ export default function RaceHistoryPage() {
   }
 
   return (
-    <RiderRaceHistoryView
+    <RiderRideHistoryView
       key={resolution.profile.id}
       profile={resolution.profile}
       isOwnProfile={resolution.isOwnProfile}

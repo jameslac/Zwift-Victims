@@ -81,7 +81,7 @@ Zwift-Victims/
 │   ├── auth/                 # AuthContext (session tokens & Zwift authentication state)
 │   ├── components/           # Shared UI shell (AppShell) & feature sections
 │   ├── lib/                  # Domain logic, hooks, and theme/layout/favorites contexts
-│   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RaceHistoryPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage)
+│   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RideHistoryPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage)
 │   ├── App.tsx               # React Router route definitions & global providers
 │   └── main.tsx
 ├── wrangler.jsonc            # Unified Cloudflare Worker + Static Assets configuration
@@ -131,7 +131,7 @@ ZwiftPower's native head-to-head and win-loss statistics often fail to count rac
      - *Ratings & Performance Impact (`RaceRatingsSection`):* Before → After movement cards for ZwiftRacing vELO, Zwift Racing Score (ZRS, with explicit ranked-event delta/no-delta messaging), ZwiftPower Race Ranking (with lower-is-better green/red direction), and vELO Legacy (v1), plus humanized terrain/skill factor adjustments (`factors.*`), click-to-toggle `Overall ⇄ Route` Expected vs. Actual finish (shared with standings `Est. #`, defaulting to `Overall`, with seed/range details in tooltip), true pen-averaged **Strength of Field (SOF)** with `Stronger` / `Average` / `Weaker` comparison badge, Intensity, and 1-decimal rounded ZwiftRacing leaderboard points (`value`, `gc`, `sprint`, `climb`, `tt`) / ZwiftPower league points.
 
 ### Feature 3: Activity Telemetry Export for Gemini / Claude
-- **Multi-Activity Selection (`RaceHistoryPage`) & Single-Activity Export (`ActivityDetailPage`, `RaceDetailPage`):** Users can toggle **Select & Export** on the Ride History feed to select multiple activities with a Zwift Core `activityId` (or launch export directly from any Activity Detail or matched Race Detail hero) via the shared [ActivityExportModal](../src/components/ActivityExportModal.tsx).
+- **Multi-Activity Selection (`RideHistoryPage`) & Single-Activity Export (`ActivityDetailPage`, `RaceDetailPage`):** Users can toggle **Select & Export** on the Ride History feed to select multiple activities with a Zwift Core `activityId` (or launch export directly from any Activity Detail or matched Race Detail hero) via the shared [ActivityExportModal](../src/components/ActivityExportModal.tsx).
 - **Telemetry Relay & Fallback (`worker/index.ts` → `src/lib/fitTelemetry.ts`):** The Worker resolves authoritative `fitFileBucket`/`fitFileKey` or `fitnessData.fullDataUrl` coordinates from Zwift Core without trusting client-supplied URLs and without leaking OIDC Bearer tokens to S3/CloudFront. The browser decodes `.fit` binaries via `@garmin/fitsdk` (automatically falling back to `fitnessData` JSON streams if S3 `.fit` retrieval fails) and produces clean RFC-4180 per-second (or 5s/10s averaged) CSVs, single combined multi-activity CSVs (`activity_id`-keyed), raw `.fit` files, `fflate`-compressed `.zip` archives with `activities_summary.csv`, Web Share handoffs, and `Copy AI Context` Markdown summaries.
 
 ---

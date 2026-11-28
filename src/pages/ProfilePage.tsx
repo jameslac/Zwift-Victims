@@ -9,7 +9,7 @@ import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
 import { extractPowerProfileMetrics } from '../lib/powerBests';
 import { getXpProgress } from '../lib/profileXp';
-import type { AsyncState } from '../lib/raceHistory';
+import type { AsyncState } from '../lib/rideHistory';
 import {
   formatDistance,
   formatDrops,
@@ -23,7 +23,7 @@ import {
   formatRiderName,
   getFavoriteCategory,
 } from '../lib/useRiderProfile';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 
 function categoryPillTone(cat: string | undefined): string {
   const lead = cat?.trim().toUpperCase()[0];
@@ -141,7 +141,7 @@ export default function ProfilePage({
   const { isFavorite, toggleFavorite } = useFavorites();
   const [subTab, setSubTab] = useState<ProfileSubTab>('overview');
 
-  const { zpState, zrState } = useRiderRaceHistory(profile.id, {
+  const { zpState, zrState } = useRiderRideHistory(profile.id, {
     includeActivities: false,
   });
 

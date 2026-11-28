@@ -14,7 +14,7 @@ import {
   formatZpRiderCategory,
   subgroupCategoryLabel,
   zpNum,
-} from './raceHistory';
+} from './rideHistory';
 
 export type PenSystem = 'zrs' | 'category_enforcement' | 'category';
 export type ExpectedPositionMode = 'route' | 'overall';

@@ -17,8 +17,8 @@ import {
   formatDateTime,
   formatZwiftWorld,
   parseDurationStringMs,
-} from '../lib/raceHistory';
-import type { AsyncState, MergedRace } from '../lib/raceHistory';
+} from '../lib/rideHistory';
+import type { AsyncState, MergedRace } from '../lib/rideHistory';
 import {
   formatDistance,
   formatDurationMs,
