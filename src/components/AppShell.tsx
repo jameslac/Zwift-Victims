@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { ZwiftProfile } from '../api/zwiftCore';
@@ -11,7 +11,7 @@ import type { UnitSystem } from '../lib/units';
 
 export type ActiveNavTab = 'profile' | 'history' | 'events' | 'victims' | 'detail';
 
-function ProfileNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
+function ProfileNavIcon({ className = 'w-4 h-4 shrink-0' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -29,7 +29,7 @@ function ProfileNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-function HistoryNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
+function HistoryNavIcon({ className = 'w-4 h-4 shrink-0' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -48,7 +48,7 @@ function HistoryNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-function EventsNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
+function EventsNavIcon({ className = 'w-4 h-4 shrink-0' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -68,7 +68,7 @@ function EventsNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-function VictimsNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
+function VictimsNavIcon({ className = 'w-4 h-4 shrink-0' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -90,7 +90,7 @@ function VictimsNavIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-function PaletteIcon({ className = 'w-4 h-4' }: { className?: string }) {
+function PaletteIcon({ className = 'w-4 h-4 shrink-0' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -113,6 +113,14 @@ function PaletteIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 export function ThemePreferencesModal({ onClose }: { onClose: () => void }) {
   const { colorScheme, setColorScheme } = useTheme();
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   return (
     <div
@@ -194,6 +202,7 @@ export function ThemePreferencesModal({ onClose }: { onClose: () => void }) {
 
 export function AppHeader({
   isOwnProfile,
+  inspectedProfile,
   units,
   onUnitsChange,
   onLogout,
@@ -203,6 +212,7 @@ export function AppHeader({
   activeTab: explicitActiveTab,
 }: {
   isOwnProfile: boolean;
+  inspectedProfile?: ZwiftProfile;
   units: UnitSystem;
   onUnitsChange: (u: UnitSystem) => void;
   onLogout: () => void;
@@ -220,6 +230,15 @@ export function AppHeader({
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const currentScheme = COLOR_SCHEMES.find((s) => s.id === colorScheme) ?? COLOR_SCHEMES[0];
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [drawerOpen]);
 
   const ownProfileId = authProfile?.id;
   const rivalsCount = favorites.filter((f) => f.id !== ownProfileId).length;
@@ -262,47 +281,51 @@ export function AppHeader({
   }> = [
     {
       id: 'profile',
-      label: isOwnProfile ? 'Profile' : 'Rider Profile',
+      label: 'Profile',
       shortLabel: 'Profile',
       to: profilePath,
-      icon: <ProfileNavIcon className="w-4 h-4" />,
+      icon: <ProfileNavIcon className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'history',
       label: 'Ride History',
       shortLabel: 'Rides',
       to: historyPath,
-      icon: <HistoryNavIcon className="w-4 h-4" />,
+      icon: <HistoryNavIcon className="w-4 h-4 shrink-0" />,
     },
-    {
-      id: 'events',
-      label: 'Events',
-      shortLabel: 'Events',
-      to: eventsPath,
-      icon: <EventsNavIcon className="w-4 h-4" />,
-    },
-    {
-      id: 'victims',
-      label: 'Victims',
-      shortLabel: 'Victims',
-      to: victimsPath,
-      icon: <VictimsNavIcon className="w-4 h-4" />,
-      badge: rivalsCount > 0 ? rivalsCount : undefined,
-    },
+    ...(isOwnProfile
+      ? [
+          {
+            id: 'events' as const,
+            label: 'Events',
+            shortLabel: 'Events',
+            to: eventsPath,
+            icon: <EventsNavIcon className="w-4 h-4 shrink-0" />,
+          },
+          {
+            id: 'victims' as const,
+            label: 'Victims',
+            shortLabel: 'Victims',
+            to: victimsPath,
+            icon: <VictimsNavIcon className="w-4 h-4 shrink-0" />,
+            badge: rivalsCount > 0 ? rivalsCount : undefined,
+          },
+        ]
+      : []),
   ];
 
   return (
     <>
-      <header className="sticky top-0 z-30 -mx-4 sm:-mx-8 px-4 sm:px-8 py-3 backdrop-blur-xl bg-slate-950/88 border-b border-slate-800/80">
-        <div className="flex items-center justify-between gap-2 sm:gap-3">
-          {/* Left: Brand + Back/Context Link */}
-          <div className="flex items-center gap-2.5 min-w-0">
+      <header className="sticky top-0 z-40 -mx-4 sm:-mx-8 px-4 sm:px-8 py-3 backdrop-blur-xl bg-slate-950/88 border-b border-slate-800/80">
+        <div className="flex items-center justify-between gap-2 lg:gap-3">
+          {/* Left: Brand */}
+          <div className="flex items-center shrink-0">
             <Link
               to="/"
-              className="inline-flex items-center gap-2.5 font-extrabold text-base sm:text-lg tracking-tight text-slate-100 hover:opacity-90 transition-opacity shrink-0"
+              className="inline-flex items-center gap-2 font-extrabold text-base lg:text-lg tracking-tight text-slate-100 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
             >
               <span
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-accent-foreground font-black text-sm shadow-md"
+                className="inline-flex items-center justify-center w-7 h-7 lg:w-8 lg:h-8 rounded-xl text-accent-foreground font-black text-xs lg:text-sm shadow-md shrink-0"
                 style={{
                   background: 'linear-gradient(135deg, var(--zv-accent), var(--zv-accent-secondary))',
                 }}
@@ -311,30 +334,12 @@ export function AppHeader({
               </span>
               <span>Zwift Victims</span>
             </Link>
-
-            {backTo && backLabel && (
-              <Link
-                to={backTo}
-                className="inline-flex items-center gap-1 min-w-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
-              >
-                <span className="truncate">{backLabel}</span>
-              </Link>
-            )}
-
-            {!isOwnProfile && !backTo && (
-              <Link
-                to="/"
-                className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent-text hover:bg-accent/20 transition-colors shrink-0"
-              >
-                <span>← My Profile</span>
-              </Link>
-            )}
           </div>
 
           {/* Center: Desktop Segmented Navigation (md+) */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center rounded-xl bg-slate-900/90 border border-slate-800 p-1 gap-1"
+            className="hidden md:flex items-center shrink-0 rounded-xl bg-slate-900/90 border border-slate-800 p-1 gap-0.5 lg:gap-1"
           >
             {navItems.map((item) => {
               const active = inferredTab === item.id;
@@ -343,17 +348,18 @@ export function AppHeader({
                   key={item.id}
                   to={item.to}
                   aria-current={active ? 'page' : undefined}
-                  className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all ${
+                  className={`inline-flex items-center gap-1 lg:gap-1.5 rounded-lg px-2 lg:px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                     active
                       ? 'bg-accent text-accent-foreground shadow-sm'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
                   }`}
                 >
                   {item.icon}
-                  <span>{item.label}</span>
+                  <span className="lg:hidden">{item.shortLabel}</span>
+                  <span className="hidden lg:inline">{item.label}</span>
                   {item.badge !== undefined && (
                     <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold tabular-nums ${
+                      className={`rounded-full px-1.5 py-0.5 leading-none text-[10px] font-extrabold tabular-nums shrink-0 ${
                         active
                           ? 'bg-black/25 text-accent-foreground'
                           : 'bg-slate-800 text-slate-300 border border-slate-700'
@@ -367,23 +373,9 @@ export function AppHeader({
             })}
           </nav>
 
-          {/* Right: Theme Picker + Desktop Search & Controls + Mobile Menu Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setStudioOpen(true)}
-              title={`Theme: ${currentScheme.name} (Click to change)`}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/90 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
-            >
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: currentScheme.accentHex }}
-              />
-              <span className="hidden sm:inline">{currentScheme.name}</span>
-              <span className="sm:hidden">Theme</span>
-            </button>
-
-            <form onSubmit={handleLookupSubmit} className="hidden lg:flex items-center gap-1">
+          {/* Right: Desktop Search & Units + Universal Utility Menu Button */}
+          <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+            <form onSubmit={handleLookupSubmit} className="hidden lg:flex items-center gap-1 shrink-0">
               <input
                 type="text"
                 inputMode="numeric"
@@ -392,7 +384,7 @@ export function AppHeader({
                 aria-label="View rider by Zwift ID"
                 value={lookupId}
                 onChange={(e) => setLookupId(e.target.value)}
-                className="w-28 rounded-xl bg-slate-900 border border-slate-700/90 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-accent"
+                className="w-24 rounded-xl bg-slate-900 border border-slate-700/90 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-accent"
               />
               <button
                 type="submit"
@@ -406,7 +398,7 @@ export function AppHeader({
             <div
               role="group"
               aria-label="Units"
-              className="hidden sm:inline-flex rounded-xl border border-slate-700/90 bg-slate-900 p-0.5 text-xs"
+              className="hidden sm:inline-flex shrink-0 rounded-xl border border-slate-700/90 bg-slate-900 p-0.5 text-xs"
             >
               <button
                 type="button"
@@ -434,20 +426,13 @@ export function AppHeader({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onLogout}
-              className="hidden sm:inline-flex rounded-xl border border-slate-700/90 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
-            >
-              Log out
-            </button>
-
-            {/* Mobile / Tablet Utility Menu Button */}
+            {/* Universal Utility Menu Button (Theme, Account, Mobile Nav & Lookup) */}
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              aria-label="Open menu and rider lookup"
-              className="inline-flex lg:hidden items-center justify-center rounded-xl border border-slate-700/90 bg-slate-900 p-2 text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
+              aria-label="Open menu, theme, and account options"
+              title="Menu, theme & options"
+              className="inline-flex items-center justify-center rounded-xl border border-slate-700/90 bg-slate-900 p-2 text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors shrink-0"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -465,6 +450,34 @@ export function AppHeader({
             </button>
           </div>
         </div>
+
+        {((backTo && backLabel) || (!isOwnProfile && !inspectedProfile)) && (
+          <div className="mt-2 pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-2">
+            {backTo && backLabel && (
+              <Link
+                to={backTo}
+                className="inline-flex items-center gap-1 min-w-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
+              >
+                <span className="truncate">{backLabel}</span>
+              </Link>
+            )}
+
+            {!isOwnProfile && !inspectedProfile && (
+              <Link
+                to="/"
+                className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent-text hover:bg-accent/20 transition-colors shrink-0"
+              >
+                <span>← My Profile</span>
+              </Link>
+            )}
+          </div>
+        )}
+
+        {!isOwnProfile && inspectedProfile && (
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800/70">
+            <RiderContextBanner profile={inspectedProfile} isOwnProfile={isOwnProfile} embedded />
+          </div>
+        )}
       </header>
 
       {/* Slide-Over Utility & Options Drawer */}
@@ -503,7 +516,7 @@ export function AppHeader({
               </div>
 
               {/* Rider Lookup */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 lg:hidden">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
                   Inspect Rider by Zwift ID
                 </p>
@@ -529,7 +542,7 @@ export function AppHeader({
               </div>
 
               {/* Navigation Links */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 md:hidden">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
                   Pages
                 </p>
@@ -619,6 +632,14 @@ export function AppHeader({
                     Details
                   </button>
                 </div>
+                <div className="flex items-center gap-2 rounded-xl border border-slate-800/90 bg-slate-950/70 px-3 py-2 text-xs">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: currentScheme.accentHex }}
+                  />
+                  <span className="text-slate-400">Active:</span>
+                  <span className="font-bold text-slate-100 truncate">{currentScheme.name}</span>
+                </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {COLOR_SCHEMES.map((scheme) => {
                     const active = colorScheme === scheme.id;
@@ -628,6 +649,7 @@ export function AppHeader({
                         type="button"
                         onClick={() => setColorScheme(scheme.id)}
                         aria-pressed={active}
+                        title={scheme.name}
                         className={`rounded-xl border p-2 text-left transition-all flex flex-col gap-1.5 ${
                           active
                             ? 'border-accent bg-accent/15'
@@ -675,7 +697,11 @@ export function AppHeader({
         aria-label="Mobile bottom navigation"
         className="fixed bottom-0 inset-x-0 z-30 md:hidden backdrop-blur-xl bg-slate-950/95 border-t border-slate-800/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       >
-        <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
+        <div
+          className={`max-w-md mx-auto grid gap-1 ${
+            navItems.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+          }`}
+        >
           {navItems.map((item) => {
             const active = inferredTab === item.id;
             return (
@@ -692,7 +718,7 @@ export function AppHeader({
                 <div className="relative flex items-center justify-center">
                   {item.icon}
                   {item.badge !== undefined && (
-                    <span className="absolute -top-1.5 -right-3.5 rounded-full bg-accent px-1.5 py-0.1 text-[9px] font-extrabold text-accent-foreground tabular-nums shadow">
+                    <span className="absolute -top-1.5 -right-3.5 rounded-full bg-accent px-1.5 py-0.5 leading-none text-[9px] font-extrabold text-accent-foreground tabular-nums shadow">
                       {item.badge}
                     </span>
                   )}
@@ -712,9 +738,11 @@ export function AppHeader({
 export function RiderContextBanner({
   profile,
   isOwnProfile,
+  embedded = false,
 }: {
   profile: ZwiftProfile;
   isOwnProfile: boolean;
+  embedded?: boolean;
 }) {
   const { isFavorite, toggleFavorite } = useFavorites();
   if (isOwnProfile) return null;
@@ -724,7 +752,13 @@ export function RiderContextBanner({
   const favorited = isFavorite(profile.id);
 
   return (
-    <div className="rounded-2xl bg-slate-900/90 border border-accent/35 p-3 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3">
+    <div
+      className={
+        embedded
+          ? 'rounded-xl bg-slate-900/95 border border-accent/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2'
+          : 'rounded-2xl bg-slate-900/90 border border-accent/35 p-3 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3'
+      }
+    >
       <div className="flex items-center gap-2.5 min-w-0">
         {profile.imageSrc ? (
           <img
@@ -771,9 +805,13 @@ export function RiderContextBanner({
         </button>
         <Link
           to="/"
-          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
+          className={
+            embedded
+              ? 'inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-bold text-accent-text hover:bg-accent/20 transition-colors'
+              : 'inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors'
+          }
         >
-          <span>My Profile</span>
+          <span>{embedded ? '← My Profile' : 'My Profile'}</span>
         </Link>
       </div>
     </div>
