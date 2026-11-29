@@ -6,7 +6,7 @@ import {
   buildClaudeCodeCommand,
   buildClaudeCodeJson,
   buildClaudeDesktopConfigJson,
-    createMcpToken,
+  createMcpToken,
   fetchMcpTokens,
   revokeAllMcpTokens,
   revokeMcpToken,
@@ -15,9 +15,12 @@ import type { McpTokenSummary } from '../api/mcpTokens';
 import { AuthError } from '../api/zwiftCore';
 import { useAuth } from '../auth/AuthContext';
 
-type ClientTab = 'generic' | 'antigravity' | 'claude-code' | 'claude-desktop';
+type SetupTab = 'oauth' | 'token' | 'connections';
+type TokenClientTab = 'antigravity' | 'claude-code' | 'claude-desktop' | 'raw-header';
 
 const TOKEN_PLACEHOLDER = '<YOUR_MCP_TOKEN>';
+const GEMINI_EXAMPLE_PROMPT =
+  '@Zwift Victims MCP summarize my last 5 rides and tell me where I lost time in my most recent race.';
 
 const EXPIRY_OPTIONS = [
   { days: 30, label: '30 days' },
@@ -48,12 +51,14 @@ function CopySnippetBlock({
   copiedKey,
   copyId,
   onCopy,
+  wrap = false,
 }: {
   label: string;
   code: string;
   copiedKey: string | null;
   copyId: string;
   onCopy: (key: string, text: string) => void;
+  wrap?: boolean;
 }) {
   const isCopied = copiedKey === copyId;
   return (
@@ -74,7 +79,11 @@ function CopySnippetBlock({
           {isCopied ? 'Copied!' : 'Copy'}
         </button>
       </div>
-      <pre className="p-3 text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+      <pre
+        className={`p-3 text-xs font-mono text-slate-200 leading-relaxed ${
+          wrap ? 'whitespace-pre-wrap break-words' : 'overflow-x-auto'
+        }`}
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -90,12 +99,14 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
   const [tokens, setTokens] = useState<McpTokenSummary[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [setupTab, setSetupTab] = useState<SetupTab>('oauth');
+  const [tokenClientTab, setTokenClientTab] = useState<TokenClientTab>('antigravity');
+
   const [labelInput, setLabelInput] = useState('');
   const [ttlDays, setTtlDays] = useState<number>(90);
   const [minting, setMinting] = useState(false);
   const [mintedToken, setMintedToken] = useState<string | null>(null);
 
-  const [clientTab, setClientTab] = useState<ClientTab>('generic');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
@@ -222,6 +233,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
   }
 
   const activeSnippetToken = mintedToken ?? TOKEN_PLACEHOLDER;
+  const activeCountLabel = !loading && configured ? ` (${tokens.length})` : '';
 
   return (
     <div
@@ -232,21 +244,19 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl p-4 sm:p-6 space-y-5"
+        className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl p-4 sm:p-6 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3.5">
           <div className="space-y-1 min-w-0">
             <div className="inline-flex items-center gap-2 rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-accent-text">
               <span>Remote MCP · Read-Only</span>
             </div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">
-              Connect AI / MCP
-            </h2>
+            <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">Connect AI / MCP</h2>
             <p className="text-xs text-slate-400">
-              Query your own rides, power curves, race standings, and FIT telemetry directly from
-              Antigravity, Claude, or any MCP-capable client without exporting files.
+              Connect Gemini, Claude, Antigravity, or other MCP clients directly to your Zwift data
+              — no file exports needed.
             </p>
           </div>
           <button
@@ -259,7 +269,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        {/* Endpoint URL */}
+        {/* Shared Endpoint URL */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -296,346 +306,499 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
             <p className="font-bold text-amber-100">Worker KV Storage Not Bound Yet</p>
             <p className="leading-relaxed">
               {setupNote ??
-                'Create and bind a Cloudflare KV namespace named MCP_TOKENS in wrangler.jsonc (or Worker Settings -> Bindings) to mint persistent personal MCP tokens.'}
+                'Create and bind a Cloudflare KV namespace named MCP_TOKENS in wrangler.jsonc (or Worker Settings -> Bindings) to enable OAuth 2.1 and personal MCP tokens.'}
             </p>
           </div>
         )}
 
-        {/* Generate Personal Token */}
-        <form
-          onSubmit={handleGenerate}
-          className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 sm:p-4 space-y-3"
+        {/* Primary Setup Sub-Tabs */}
+        <div
+          role="tablist"
+          aria-label="MCP setup sections"
+          className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Generate Personal MCP Token
-            </h3>
-            <span className="text-[11px] text-slate-400">
-              Scoped strictly to your Zwift account
-            </span>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              maxLength={48}
-              value={labelInput}
-              onChange={(e) => setLabelInput(e.target.value)}
-              placeholder="Device label (e.g. MacBook Antigravity)"
-              aria-label="MCP token label"
-              disabled={!configured || minting}
-              className="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-accent disabled:opacity-50"
-            />
-            <button
-              type="submit"
-              disabled={!configured || minting}
-              className="rounded-xl bg-accent px-4 py-2 text-xs sm:text-sm font-extrabold text-accent-foreground hover:opacity-95 transition-opacity disabled:opacity-40 shrink-0"
-            >
-              {minting ? 'Generating…' : 'Generate Token'}
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-slate-400 mr-1">Expires in:</span>
-            {EXPIRY_OPTIONS.map((opt) => {
-              const active = ttlDays === opt.days;
-              return (
-                <button
-                  key={opt.days}
-                  type="button"
-                  onClick={() => setTtlDays(opt.days)}
-                  aria-pressed={active}
-                  disabled={!configured || minting}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                    active
-                      ? 'border-accent bg-accent/15 text-accent-text'
-                      : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            Your Zwift session is stored encrypted on this app&apos;s server so your AI client can
-            query Zwift on your behalf. Revoke any token anytime.
-          </p>
-
-          {mintedToken && (
-            <div className="rounded-xl border border-accent/50 bg-accent/10 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-accent-text">
-                  New Token (Shown Once)
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void copyText('minted-token', mintedToken)}
-                  className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-extrabold text-accent-foreground"
-                >
-                  {copiedKey === 'minted-token' ? 'Copied!' : 'Copy Token'}
-                </button>
-              </div>
-              <p className="text-xs font-mono text-slate-100 break-all select-all bg-slate-950/80 rounded-lg p-2 border border-slate-800">
-                {mintedToken}
-              </p>
-              <p className="text-[11px] text-slate-300">
-                The snippets below now include this token. Store it in your client config — it
-                cannot be viewed again after closing this dialog.
-              </p>
-            </div>
-          )}
-        </form>
-
-        {/* Client Setup Snippets */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Client Configuration Snippets
-            </h3>
-            {!mintedToken && (
-              <span className="text-[11px] text-slate-400">
-                Generate a token above to auto-fill snippets
-              </span>
-            )}
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="MCP client setup tabs"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1"
-          >
-            {(
-              [
-                { id: 'generic', label: 'Any client' },
-                { id: 'antigravity', label: 'Antigravity' },
-                { id: 'claude-code', label: 'Claude Code' },
-                { id: 'claude-desktop', label: 'Claude Desktop' },
-              ] as const
-            ).map((tab) => {
-              const active = clientTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setClientTab(tab.id)}
-                  className={`rounded-lg py-2 px-2 text-xs font-bold transition-colors ${
-                    active
-                      ? 'bg-accent text-accent-foreground'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {clientTab === 'generic' && (
-            <div className="space-y-2.5">
-              <div className="rounded-xl border border-accent/40 bg-accent/10 p-3 space-y-1.5 text-xs text-slate-200">
-                <p className="font-bold text-accent-text">
-                  Web Connectors (Gemini web, claude.ai — OAuth 2.1)
-                </p>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Paste the <strong>Streamable HTTP Endpoint</strong> URL above into your
-                  client&apos;s custom MCP / connector form, leave <strong>Client ID</strong> and{' '}
-                  <strong>Client secret</strong> <strong>blank</strong> (automatic OAuth 2.1
-                  registration), click <strong>Next</strong>, and approve on Zwift Victims.
-                </p>
-              </div>
-              <CopySnippetBlock
-                label="Or Manual Header (for bearer-header MCP clients)"
-                copyId="generic-header"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={`Authorization: Bearer ${activeSnippetToken}`}
-              />
-            </div>
-          )}
-
-          {clientTab === 'antigravity' && (
-            <div className="space-y-2.5">
-              <CopySnippetBlock
-                label="CLI Command"
-                copyId="agy-cmd"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={buildAntigravityCliCommand({ endpointUrl, token: activeSnippetToken })}
-              />
-              <CopySnippetBlock
-                label="~/.gemini/config/mcp_config.json"
-                copyId="agy-json"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={buildAntigravityConfigJson({ endpointUrl, token: activeSnippetToken })}
-              />
-            </div>
-          )}
-
-          {clientTab === 'claude-code' && (
-            <div className="space-y-2.5">
-              <CopySnippetBlock
-                label="CLI Command"
-                copyId="cc-cmd"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={buildClaudeCodeCommand({ endpointUrl, token: activeSnippetToken })}
-              />
-              <CopySnippetBlock
-                label=".mcp.json"
-                copyId="cc-json"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={buildClaudeCodeJson({ endpointUrl, token: activeSnippetToken })}
-              />
-            </div>
-          )}
-
-          {clientTab === 'claude-desktop' && (
-            <div className="space-y-2">
-              <CopySnippetBlock
-                label="claude_desktop_config.json (via mcp-remote)"
-                copyId="cd-json"
-                copiedKey={copiedKey}
-                onCopy={(k, v) => void copyText(k, v)}
-                code={buildClaudeDesktopConfigJson({ endpointUrl, token: activeSnippetToken })}
-              />
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                macOS:{' '}
-                <code className="text-slate-300">
-                  ~/Library/Application Support/Claude/claude_desktop_config.json
-                </code>{' '}
-                · Windows:{' '}
-                <code className="text-slate-300">%APPDATA%\Claude\claude_desktop_config.json</code>
-              </p>
-            </div>
-          )}
-
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            Want a quick spreadsheet instead? Use{' '}
-            <strong className="text-slate-300">Select &amp; Export</strong> on Ride History to
-            download CSVs directly.
-          </p>
+          {(
+            [
+              { id: 'oauth', label: 'OAuth (Web)' },
+              { id: 'token', label: 'Token (CLI)' },
+              { id: 'connections', label: `Active${activeCountLabel}` },
+            ] as const
+          ).map((tab) => {
+            const active = setupTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSetupTab(tab.id)}
+                className={`rounded-lg py-2 px-2 text-xs font-bold transition-colors ${
+                  active
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Active Tokens */}
-        <div className="space-y-2.5 border-t border-slate-800 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                Active Tokens {!loading && configured ? `(${tokens.length}/10)` : ''}
-              </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Includes both manually generated tokens and OAuth-connected apps (for example,{' '}
-                <code className="text-slate-300">OAuth: Gemini</code>).
+        {/* Tab 1: OAuth (Web) */}
+        {setupTab === 'oauth' && (
+          <div role="tabpanel" aria-label="OAuth (Web)" className="space-y-3.5">
+            <div className="rounded-xl border border-accent/40 bg-accent/10 p-3.5 space-y-1.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-accent-text">
+                Where to use OAuth (Web)
+              </p>
+              <p className="text-xs text-slate-200 leading-relaxed">
+                Best for browser &amp; cloud AI apps with custom MCP connectors — including{' '}
+                <strong>Gemini web</strong> (<code className="text-slate-100">gemini.google.com</code>)
+                and <strong>Claude web</strong> (<code className="text-slate-100">claude.ai</code>).
+                No personal token copying required.
               </p>
             </div>
-            {tokens.length >= 2 && (
-              <div className="flex items-center gap-1.5">
-                {confirmRevokeAll ? (
-                  <>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 sm:p-4 space-y-2.5">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                How to connect
+              </h3>
+              <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-300 leading-relaxed">
+                <li>
+                  Copy the <strong className="text-slate-100">Streamable HTTP Endpoint</strong> URL
+                  at the top of this window.
+                </li>
+                <li>
+                  Open your AI app&apos;s <strong className="text-slate-100">Connected Apps /
+                  Custom MCP Server</strong> dialog, paste the URL, and leave{' '}
+                  <strong className="text-slate-100">Client ID</strong> and{' '}
+                  <strong className="text-slate-100">Client secret</strong>{' '}
+                  <strong className="text-accent-text">blank</strong> (automatic OAuth 2.1).
+                </li>
+                <li>
+                  Click <strong className="text-slate-100">Next</strong>, sign in with Zwift if
+                  prompted, and click <strong className="text-slate-100">Approve &amp; Connect</strong>.
+                </li>
+              </ol>
+            </div>
+
+            <CopySnippetBlock
+              label="Example — Gemini Web Prompt"
+              copyId="oauth-example-prompt"
+              copiedKey={copiedKey}
+              onCopy={(k, v) => void copyText(k, v)}
+              code={GEMINI_EXAMPLE_PROMPT}
+              wrap
+            />
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Once approved, the connected app appears under the{' '}
+              <button
+                type="button"
+                onClick={() => setSetupTab('connections')}
+                className="font-semibold text-accent-text hover:underline"
+              >
+                Active
+              </button>{' '}
+              tab (for example, <code className="text-slate-300">OAuth: Gemini</code>). Your Zwift
+              session is stored encrypted on this app&apos;s server and can be revoked anytime.
+            </p>
+          </div>
+        )}
+
+        {/* Tab 2: Token (CLI) */}
+        {setupTab === 'token' && (
+          <div role="tabpanel" aria-label="Token (CLI)" className="space-y-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+                Where to use Personal Tokens
+              </p>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Best for terminal agents, IDEs, and desktop apps that authenticate with an{' '}
+                <code className="text-slate-100">Authorization: Bearer</code> header — such as{' '}
+                <strong>Antigravity CLI / IDE</strong>, <strong>Claude Code</strong>, and{' '}
+                <strong>Claude Desktop</strong>.
+              </p>
+            </div>
+
+            {/* Step 1: Generate Token */}
+            <form
+              onSubmit={handleGenerate}
+              className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 sm:p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                  1. Generate Personal Token
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  Scoped strictly to your Zwift account
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={labelInput}
+                  onChange={(e) => setLabelInput(e.target.value)}
+                  placeholder="Device label (e.g. MacBook Antigravity)"
+                  aria-label="MCP token label"
+                  disabled={!configured || minting}
+                  className="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-accent disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!configured || minting}
+                  className="rounded-xl bg-accent px-4 py-2 text-xs sm:text-sm font-extrabold text-accent-foreground hover:opacity-95 transition-opacity disabled:opacity-40 shrink-0"
+                >
+                  {minting ? 'Generating…' : 'Generate Token'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 mr-1">Expires in:</span>
+                {EXPIRY_OPTIONS.map((opt) => {
+                  const active = ttlDays === opt.days;
+                  return (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      onClick={() => setTtlDays(opt.days)}
+                      aria-pressed={active}
+                      disabled={!configured || minting}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                        active
+                          ? 'border-accent bg-accent/15 text-accent-text'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mintedToken && (
+                <div className="rounded-xl border border-accent/50 bg-accent/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-accent-text">
+                      New Token (Shown Once)
+                    </p>
                     <button
                       type="button"
-                      disabled={busyTokenId === '__all__'}
-                      onClick={() => void handleRevokeAll()}
-                      className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                      onClick={() => void copyText('minted-token', mintedToken)}
+                      className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-extrabold text-accent-foreground"
                     >
-                      {busyTokenId === '__all__' ? 'Revoking…' : 'Confirm Revoke All'}
+                      {copiedKey === 'minted-token' ? 'Copied!' : 'Copy Token'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRevokeAll(false)}
-                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRevokeAll(true)}
-                    className="rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-300 hover:bg-red-500/20"
-                  >
-                    Revoke All
-                  </button>
+                  </div>
+                  <p className="text-xs font-mono text-slate-100 break-all select-all bg-slate-950/80 rounded-lg p-2 border border-slate-800">
+                    {mintedToken}
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    The examples below now include this token. Store it in your client config — it
+                    cannot be viewed again after closing this window.
+                  </p>
+                </div>
+              )}
+            </form>
+
+            {/* Step 2: Client Examples */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                  2. Choose Your Client Example
+                </h3>
+                {!mintedToken && (
+                  <span className="text-[11px] text-slate-400">
+                    Generate a token above to auto-fill snippets
+                  </span>
                 )}
               </div>
+
+              <div
+                role="tablist"
+                aria-label="CLI and desktop client examples"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1"
+              >
+                {(
+                  [
+                    { id: 'antigravity', label: 'Antigravity' },
+                    { id: 'claude-code', label: 'Claude Code' },
+                    { id: 'claude-desktop', label: 'Claude Desktop' },
+                    { id: 'raw-header', label: 'Raw Header' },
+                  ] as const
+                ).map((tab) => {
+                  const active = tokenClientTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setTokenClientTab(tab.id)}
+                      className={`rounded-lg py-1.5 px-2 text-xs font-bold transition-colors ${
+                        active
+                          ? 'bg-slate-800 text-accent-text border border-accent/40'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {tokenClientTab === 'antigravity' && (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Run the CLI command in your terminal, or add the JSON block to{' '}
+                    <code className="text-slate-200">~/.gemini/config/mcp_config.json</code> for
+                    Antigravity CLI / IDE.
+                  </p>
+                  <CopySnippetBlock
+                    label="CLI Command"
+                    copyId="agy-cmd"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={buildAntigravityCliCommand({ endpointUrl, token: activeSnippetToken })}
+                  />
+                  <CopySnippetBlock
+                    label="~/.gemini/config/mcp_config.json"
+                    copyId="agy-json"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={buildAntigravityConfigJson({ endpointUrl, token: activeSnippetToken })}
+                  />
+                </div>
+              )}
+
+              {tokenClientTab === 'claude-code' && (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Run inside your project directory, or commit a shared{' '}
+                    <code className="text-slate-200">.mcp.json</code> (with an env var placeholder).
+                  </p>
+                  <CopySnippetBlock
+                    label="CLI Command"
+                    copyId="cc-cmd"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={buildClaudeCodeCommand({ endpointUrl, token: activeSnippetToken })}
+                  />
+                  <CopySnippetBlock
+                    label=".mcp.json"
+                    copyId="cc-json"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={buildClaudeCodeJson({ endpointUrl, token: activeSnippetToken })}
+                  />
+                </div>
+              )}
+
+              {tokenClientTab === 'claude-desktop' && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Claude Desktop uses <code className="text-slate-200">mcp-remote</code> to
+                    bridge stdio JSON config to our remote HTTP endpoint.
+                  </p>
+                  <CopySnippetBlock
+                    label="claude_desktop_config.json (via mcp-remote)"
+                    copyId="cd-json"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={buildClaudeDesktopConfigJson({ endpointUrl, token: activeSnippetToken })}
+                  />
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    macOS:{' '}
+                    <code className="text-slate-300">
+                      ~/Library/Application Support/Claude/claude_desktop_config.json
+                    </code>{' '}
+                    · Windows:{' '}
+                    <code className="text-slate-300">
+                      %APPDATA%\Claude\claude_desktop_config.json
+                    </code>
+                  </p>
+                </div>
+              )}
+
+              {tokenClientTab === 'raw-header' && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Use the Endpoint URL above (Streamable HTTP) together with this header in any
+                    other MCP client, script, or Inspector.
+                  </p>
+                  <CopySnippetBlock
+                    label="Authorization Header"
+                    copyId="generic-header"
+                    copiedKey={copiedKey}
+                    onCopy={(k, v) => void copyText(k, v)}
+                    code={`Authorization: Bearer ${activeSnippetToken}`}
+                  />
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Your Zwift session is stored encrypted on this app&apos;s server so your AI client
+              can query Zwift on your behalf. Manage or revoke tokens anytime under the{' '}
+              <button
+                type="button"
+                onClick={() => setSetupTab('connections')}
+                className="font-semibold text-accent-text hover:underline"
+              >
+                Active
+              </button>{' '}
+              tab.
+            </p>
+          </div>
+        )}
+
+        {/* Tab 3: Active Connections */}
+        {setupTab === 'connections' && (
+          <div role="tabpanel" aria-label="Active Connections" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                  Active Connections {!loading && configured ? `(${tokens.length}/10)` : ''}
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Includes both OAuth web connectors and personal CLI tokens. Revoking blocks access
+                  immediately.
+                </p>
+              </div>
+              {tokens.length >= 2 && (
+                <div className="flex items-center gap-1.5">
+                  {confirmRevokeAll ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyTokenId === '__all__'}
+                        onClick={() => void handleRevokeAll()}
+                        className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                      >
+                        {busyTokenId === '__all__' ? 'Revoking…' : 'Confirm Revoke All'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeAll(false)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeAll(true)}
+                      className="rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-300 hover:bg-red-500/20"
+                    >
+                      Revoke All
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {loading ? (
+              <p className="text-xs text-slate-400 py-4">Checking active connections…</p>
+            ) : tokens.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-400 space-y-2">
+                <p>No active MCP connections yet.</p>
+                <p>
+                  Use{' '}
+                  <button
+                    type="button"
+                    onClick={() => setSetupTab('oauth')}
+                    className="font-semibold text-accent-text hover:underline"
+                  >
+                    OAuth (Web)
+                  </button>{' '}
+                  for Gemini / Claude web, or{' '}
+                  <button
+                    type="button"
+                    onClick={() => setSetupTab('token')}
+                    className="font-semibold text-accent-text hover:underline"
+                  >
+                    Token (CLI)
+                  </button>{' '}
+                  for terminal &amp; desktop tools.
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-2">
+                {tokens.map((tok) => {
+                  const confirming = confirmRevokeId === tok.tokenId;
+                  const busy = busyTokenId === tok.tokenId;
+                  const isOAuth = tok.label.startsWith('OAuth:');
+                  return (
+                    <li
+                      key={tok.tokenId}
+                      className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                              isOAuth
+                                ? 'border-accent/40 bg-accent/15 text-accent-text'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {isOAuth ? 'OAuth' : 'Token'}
+                          </span>
+                          <span className="text-sm font-bold text-slate-100 break-words">
+                            {tok.label}
+                          </span>
+                          <code className="text-[11px] font-mono text-slate-400">
+                            zv_mcp_{tok.tokenId.slice(0, 8)}…
+                          </code>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Created {formatShortDate(tok.createdAt)} · Expires{' '}
+                          {formatShortDate(tok.expiresAt)}
+                          {tok.lastUsedAt ? ` · Last used ${formatShortDate(tok.lastUsedAt)}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {confirming ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRevokeSingle(tok.tokenId)}
+                              className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                            >
+                              {busy ? 'Revoking…' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeId(null)}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeId(tok.tokenId)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:border-red-500/50 hover:text-red-300 transition-colors"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
+        )}
 
-          {loading ? (
-            <p className="text-xs text-slate-400">Checking active tokens…</p>
-          ) : tokens.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No active MCP tokens yet. Generate one above to connect a client.
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {tokens.map((tok) => {
-                const confirming = confirmRevokeId === tok.tokenId;
-                const busy = busyTokenId === tok.tokenId;
-                return (
-                  <li
-                    key={tok.tokenId}
-                    className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-slate-100 break-words">
-                          {tok.label}
-                        </span>
-                        <code className="text-[11px] font-mono text-slate-400">
-                          zv_mcp_{tok.tokenId.slice(0, 8)}…
-                        </code>
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Created {formatShortDate(tok.createdAt)} · Expires{' '}
-                        {formatShortDate(tok.expiresAt)}
-                        {tok.lastUsedAt ? ` · Last used ${formatShortDate(tok.lastUsedAt)}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {confirming ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleRevokeSingle(tok.tokenId)}
-                            className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-50"
-                          >
-                            {busy ? 'Revoking…' : 'Confirm'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRevokeId(null)}
-                            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRevokeId(tok.tokenId)}
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:border-red-500/50 hover:text-red-300 transition-colors"
-                        >
-                          Revoke
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        {/* Available Tools Accordion */}
-        <div className="border-t border-slate-800 pt-3">
+        {/* Compact Footer: Available Tools + CSV Tip */}
+        <div className="border-t border-slate-800 pt-3 space-y-2">
           <button
             type="button"
             onClick={() => setToolsExpanded((prev) => !prev)}
@@ -646,7 +809,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
             <span>{toolsExpanded ? 'Hide' : 'Show'}</span>
           </button>
           {toolsExpanded && (
-            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {TOOL_CATALOG.map((tool) => (
                 <div
                   key={tool.name}
@@ -658,6 +821,10 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
               ))}
             </div>
           )}
+          <p className="text-[11px] text-slate-400">
+            Need CSVs instead? Use <strong className="text-slate-300">Select &amp; Export</strong>{' '}
+            on Ride History.
+          </p>
         </div>
       </div>
     </div>
