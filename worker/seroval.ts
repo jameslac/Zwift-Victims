@@ -252,3 +252,46 @@ export function extractZwiftRacingUpcomingEvents(html: string): Record<string, u
 
   return result;
 }
+
+export interface ZwiftRacingRiderRankingsExtracted {
+  rider: Record<string, unknown> | null;
+  rankings: Record<string, unknown> | null;
+}
+
+export function extractZwiftRacingRiderRankings(html: string): ZwiftRacingRiderRankingsExtracted {
+  const matches = parseTsrMatches(html);
+
+  let rider: Record<string, unknown> | null = null;
+  let rankings: Record<string, unknown> | null = null;
+
+  for (const item of matches) {
+    if (!item || typeof item !== 'object') continue;
+    const loaderData = (item as { l?: unknown }).l;
+    if (!loaderData || typeof loaderData !== 'object') continue;
+    const rec = loaderData as Record<string, unknown>;
+    if ('riderId' in rec && 'velo' in rec) {
+      rider = stripMongooseInternals(rec) as Record<string, unknown>;
+    }
+    if ('riderId' in rec && 'competitions' in rec) {
+      rankings = stripMongooseInternals(rec) as Record<string, unknown>;
+    }
+  }
+
+  return { rider, rankings };
+}
+
+export function extractZwiftRacingTierPopulation(html: string): Record<string, unknown> | null {
+  const matches = parseTsrMatches(html);
+
+  for (const item of matches) {
+    if (!item || typeof item !== 'object') continue;
+    const loaderData = (item as { l?: unknown }).l;
+    if (!loaderData || typeof loaderData !== 'object') continue;
+    const rec = loaderData as Record<string, unknown>;
+    if ('jersey' in rec && Array.isArray(rec.ranks)) {
+      return stripMongooseInternals(rec) as Record<string, unknown>;
+    }
+  }
+
+  return null;
+}

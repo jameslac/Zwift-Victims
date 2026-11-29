@@ -1,5 +1,53 @@
 import { AuthError } from './zwiftCore';
 
+export type ZwiftRacingCompetitionId = 'gc' | 'sprint' | 'climb' | 'tt';
+
+export interface ZwiftRacingTierRank {
+  tier?: number;
+  division?: number | null;
+  points?: number;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingLegendNeighbor {
+  riderId?: number;
+  name?: string;
+  points?: number;
+  gap?: number;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingLadderPosition {
+  tier?: number;
+  division?: number | null;
+  points?: number;
+  floor?: number;
+  next?: number | null;
+  progress?: number | null;
+  pointsToNext?: number | null;
+  cutoffsVersion?: number;
+  peak?: {
+    tier?: number;
+    division?: number | null;
+    reachedAt?: number;
+    cutoffsVersion?: number;
+    [key: string]: unknown;
+  } | null;
+  places?: {
+    overall?: { rank?: number; total?: number } | null;
+    category?: { category?: number; place?: number; total?: number } | null;
+    women?: { place?: number; total?: number } | null;
+    [key: string]: unknown;
+  } | null;
+  legend?: {
+    place?: number;
+    above?: ZwiftRacingLegendNeighbor | null;
+    below?: ZwiftRacingLegendNeighbor | null;
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+}
+
 export interface ZwiftRacingRider {
   riderId?: number;
   name?: string;
@@ -76,6 +124,13 @@ export interface ZwiftRacingRider {
     windowDays?: number;
     [key: string]: unknown;
   };
+  ladder?: Partial<Record<ZwiftRacingCompetitionId, ZwiftRacingLadderPosition | null>> | null;
+  gcSummary?: {
+    points?: number;
+    categoryPlace?: { rank?: number; total?: number; category?: string } | null;
+    overallPlace?: { rank?: number; total?: number } | null;
+    [key: string]: unknown;
+  } | null;
   [key: string]: unknown;
 }
 
@@ -183,6 +238,23 @@ export interface ZwiftRacingRankingEntry {
   open?: ZwiftRacingCategoryRank | null;
   women?: ZwiftRacingCategoryRank | null;
   delta7d?: number | null;
+  ladder?: ZwiftRacingLadderPosition | null;
+  pointsDelta7d?: number | null;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingScoringPoint {
+  time?: number;
+  eventId?: string;
+  title?: string;
+  kind?: string;
+  gc?: ZwiftRacingTierRank | null;
+  sprint?: ZwiftRacingTierRank | null;
+  climb?: ZwiftRacingTierRank | null;
+  tt?: ZwiftRacingTierRank | null;
+  awarded?: Partial<Record<ZwiftRacingCompetitionId, boolean>>;
+  points?: Partial<Record<ZwiftRacingCompetitionId, number>>;
+  counted?: Partial<Record<ZwiftRacingCompetitionId, boolean>>;
   [key: string]: unknown;
 }
 
@@ -211,7 +283,7 @@ export interface ZwiftRacingOverview {
   days?: number;
   latest?: ZwiftRacingRaceEntry[];
   history?: ZwiftRacingRaceEntry[];
-  scoring?: Array<Record<string, unknown>>;
+  scoring?: ZwiftRacingScoringPoint[];
   rankings?: ZwiftRacingRankings;
   gcOverallPlace?: { rank?: number; total?: number } | number | null;
   legacyRatings?: {
@@ -452,6 +524,188 @@ export async function fetchZwiftRacingEvent(
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to load ZwiftRacing.app event (${res.status}).`);
   return (await res.json()) as ZwiftRacingEventResponse;
+}
+
+export interface ZwiftRacingBreakdownWhy {
+  award?: number;
+  usual?: number;
+  aheadOf?: number;
+  aheadOfStronger?: number;
+  behind?: number;
+  behindStronger?: number;
+  tags?: string[];
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingBreakdownAward {
+  eventId?: string;
+  title?: string;
+  time?: number;
+  value?: number;
+  penFactor?: number;
+  weight?: number;
+  adds?: number;
+  expiresAt?: number;
+  position?: number;
+  finishers?: number;
+  penLabel?: string;
+  why?: ZwiftRacingBreakdownWhy;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingBreakdownTail {
+  count?: number;
+  adds?: number;
+  expiresAt?: number;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingBreakdownNotCounted {
+  eventId?: string;
+  title?: string;
+  time?: number;
+  value?: number;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingCompetitionBreakdown {
+  points?: number;
+  counted?: ZwiftRacingBreakdownAward[];
+  tail?: ZwiftRacingBreakdownTail | null;
+  notCounted?: ZwiftRacingBreakdownNotCounted[];
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingPlaceRank {
+  rank?: number;
+  total?: number;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingCompetitionPlaces {
+  overall?: ZwiftRacingPlaceRank | null;
+  category?: ZwiftRacingPlaceRank | null;
+  age?: ZwiftRacingPlaceRank | null;
+  gender?: ZwiftRacingPlaceRank | null;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingCompetitionDetail {
+  places?: ZwiftRacingCompetitionPlaces | null;
+  breakdown?: ZwiftRacingCompetitionBreakdown | null;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingRiderRankingsData {
+  riderId?: number;
+  days?: number;
+  scoring?: ZwiftRacingScoringPoint[];
+  competitions?: Partial<Record<ZwiftRacingCompetitionId, ZwiftRacingCompetitionDetail | null>>;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingRiderRankingsResponse {
+  rider: ZwiftRacingRider | null;
+  rankings: ZwiftRacingRiderRankingsData | null;
+}
+
+export interface ZwiftRacingTierPopulationRow {
+  tier?: number;
+  division?: number | null;
+  floor?: number;
+  count?: number;
+  share?: number;
+  globalShare?: number;
+  [key: string]: unknown;
+}
+
+export interface ZwiftRacingTierPopulationResponse {
+  jersey?: ZwiftRacingCompetitionId | string;
+  cutoffsVersion?: number;
+  activeRacers?: number;
+  suppressed?: boolean;
+  ranks?: ZwiftRacingTierPopulationRow[];
+  [key: string]: unknown;
+}
+
+const riderRankingsCache = new Map<number, ZwiftRacingRiderRankingsResponse | null>();
+const riderRankingsInFlight = new Map<number, Promise<ZwiftRacingRiderRankingsResponse | null>>();
+
+const tierPopulationCache = new Map<
+  ZwiftRacingCompetitionId,
+  ZwiftRacingTierPopulationResponse | null
+>();
+const tierPopulationInFlight = new Map<
+  ZwiftRacingCompetitionId,
+  Promise<ZwiftRacingTierPopulationResponse | null>
+>();
+
+async function fetchNullableCached<K, V>(
+  key: K,
+  cache: Map<K, V | null>,
+  inFlight: Map<K, Promise<V | null>>,
+  fetcher: () => Promise<V | null>,
+): Promise<V | null> {
+  if (cache.has(key)) return cache.get(key) ?? null;
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+
+  const req = fetcher()
+    .then((data) => {
+      cache.set(key, data);
+      return data;
+    })
+    .finally(() => {
+      inFlight.delete(key);
+    });
+  inFlight.set(key, req);
+  return req;
+}
+
+export function getCachedZwiftRacingRiderRankings(
+  riderId: number,
+): ZwiftRacingRiderRankingsResponse | null | undefined {
+  return riderRankingsCache.has(riderId) ? riderRankingsCache.get(riderId) : undefined;
+}
+
+export function fetchZwiftRacingRiderRankings(
+  accessToken: string,
+  riderId: number,
+): Promise<ZwiftRacingRiderRankingsResponse | null> {
+  return fetchNullableCached(riderId, riderRankingsCache, riderRankingsInFlight, async () => {
+    const res = await fetch(`/api/zwiftracing/riders/${riderId}/rankings`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.status === 401) throw new AuthError('Session expired.');
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to load ZwiftRacing.app rankings (${res.status}).`);
+    return (await res.json()) as ZwiftRacingRiderRankingsResponse;
+  });
+}
+
+export function getCachedZwiftRacingTierPopulation(
+  jersey: ZwiftRacingCompetitionId,
+): ZwiftRacingTierPopulationResponse | null | undefined {
+  return tierPopulationCache.has(jersey) ? tierPopulationCache.get(jersey) : undefined;
+}
+
+export function fetchZwiftRacingTierPopulation(
+  accessToken: string,
+  jersey: ZwiftRacingCompetitionId,
+): Promise<ZwiftRacingTierPopulationResponse | null> {
+  return fetchNullableCached(jersey, tierPopulationCache, tierPopulationInFlight, async () => {
+    const res = await fetch(
+      `/api/zwiftracing/reference/ranks?jersey=${encodeURIComponent(jersey)}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+    if (res.status === 401) throw new AuthError('Session expired.');
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to load ZwiftRacing.app tier ladder (${res.status}).`);
+    return (await res.json()) as ZwiftRacingTierPopulationResponse;
+  });
 }
 
 export async function fetchZwiftRacingUpcomingEvents(
