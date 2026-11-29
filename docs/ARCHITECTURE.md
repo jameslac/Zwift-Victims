@@ -75,9 +75,10 @@ Zwift-Victims/
 │   ├── ARCHITECTURE.md       # System design, tech stack, and domain rules (this file)
 │   └── API_REFERENCE.md      # Comprehensive guide to Zwift, ZwiftPower, ZwiftRacing & Game Data APIs
 ├── worker/
-│   ├── index.ts              # Cloudflare Worker handling /api/* & /mcp routes + SPA static asset fallback
+│   ├── index.ts              # Cloudflare Worker handling /api/*, /oauth/*, /.well-known/* & /mcp + SPA fallback
 │   ├── mcp.ts                # Stateless Streamable HTTP JSON-RPC 2.0 transport (/mcp)
-│   ├── mcpAuth.ts            # Split-key AES-256-GCM MCP token vault (MCP_TOKENS KV) & /api/mcp/tokens CRUD
+│   ├── mcpAuth.ts            # Split-key AES-256-GCM MCP token vault (MCP_TOKENS KV), OAuth token pairs & /api/mcp/tokens CRUD
+│   ├── mcpOAuth.ts           # MCP OAuth 2.1 authorization server (PRM, AS metadata, DCR, CIMD, PKCE S256, token/revoke)
 │   ├── mcpTools.ts           # 7 read-only MCP tools with rider-ownership enforcement
 │   ├── zwiftUpstream.ts      # Shared Zwift Core / ZwiftPower / ZwiftRacing / S3 FIT fetchers
 │   └── seroval.ts            # Safe recursive-descent parser for ZwiftRacing SSR payloads
@@ -86,7 +87,7 @@ Zwift-Victims/
 │   ├── auth/                 # AuthContext (session tokens & Zwift authentication state)
 │   ├── components/           # Shared UI shell (AppShell), Connect AI/MCP modal & feature sections
 │   ├── lib/                  # Domain logic, shared telemetryCore.ts, hooks, and theme/layout/favorites contexts
-│   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RideHistoryPage, EventsCalendarPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage)
+│   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RideHistoryPage, EventsCalendarPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage, OAuthAuthorizePage)
 │   ├── App.tsx               # React Router route definitions & global providers
 │   └── main.tsx
 ├── wrangler.jsonc            # Unified Cloudflare Worker + Static Assets configuration
@@ -143,9 +144,9 @@ ZwiftPower's native head-to-head and win-loss statistics often fail to count rac
 - **Dedicated Event Calendar Page (`/events` → `EventsCalendarPage` + `EventCalendarCard`):** Added to the top-level 4-tab hybrid navigation (`Profile`, `History`, `Events`, `Victims` in [AppShell.tsx](../src/components/AppShell.tsx)). Merges ZwiftPower's 1/3/7-day event lists (`/cache3/lists/0_zwift_event_list_{1|3|7}.json`) with ZwiftRacing.app's `/events` SSR stream (live route names, elevation, race subTypes, and GPX terrain weights), offline route fallback ([src/lib/zwiftRoutes.ts](../src/lib/zwiftRoutes.ts)), and Zwift Core `/api/public/events/upcoming` fallback. Supports instant keyword search (including victim names), event type tabs, quick filter chips (`Victims Going`, `My Signups`, min riders, `Women Only`), advanced filters (World, Terrain, Category Pen, Distance/Format, Local Time of Day, Sort), lazy-loaded inline event details (`/api/public/events/{id}` + `{eventId}_signups.json`), and one-tap **Open in Companion** links (`https://www.zwift.com/events/view/{eventId}`).
 - **Victim Signups Integration (`VictimsPage`, `ZwiftVictimsSection`, `VictimSignupsPanel`, `useVictimSignups`):** Fetches upcoming signups across all favorited rivals (`/cache3/profile/{riderId}_signups.json`) and enriches up to 10 upcoming events with `{eventId}_signups.json` to resolve each rival's exact category pen. Displays each rival's upcoming signups directly inside their `VictimRow` card (with 1-tap `Join ↗` Companion links) and adds a dedicated **Upcoming Signups** sub-tab on `/victims` listing all rival signups chronologically.
 
-### Feature 5: Remote MCP Server (`/mcp`)
-- **Stateless Streamable HTTP (`worker/mcp.ts`):** Exposes 7 read-only MCP tools (`get_activities`, `get_activity_detail`, `get_activity_stream`, `get_power_curve`, `get_race_results`, `get_rankings`, `get_intervals`) over `/mcp` so any MCP client (Antigravity, Claude Code, Claude Desktop via `mcp-remote`, or URL-based connectors) can query the signed-in rider's Zwift data on demand.
-- **Phase 1 — Per-User Split-Key KV Keystore (`worker/mcpAuth.ts`):** Designed for a small trusted group. Signed-in users mint and revoke personal tokens (`zv_mcp_<tokenId>.<secret>`) from the **Connect AI / MCP** modal (utility menu / drawer + own Profile overview). Zwift OIDC tokens are encrypted at rest in Cloudflare KV (`MCP_TOKENS`) using AES-256-GCM keyed by the client-held `secret`.
+### Feature 5: Remote MCP Server (`/mcp`) & OAuth 2.1
+- **Stateless Streamable HTTP (`worker/mcp.ts`):** Exposes 7 read-only MCP tools (`get_activities`, `get_activity_detail`, `get_activity_stream`, `get_power_curve`, `get_race_results`, `get_rankings`, `get_intervals`) over `/mcp` so any MCP client (Gemini web, claude.ai, Antigravity, Claude Code, Claude Desktop via `mcp-remote`) can query the signed-in rider's Zwift data on demand.
+- **Phase 1 — Per-User Split-Key KV Keystore & OAuth 2.1 (`worker/mcpAuth.ts`, `worker/mcpOAuth.ts`, `OAuthAuthorizePage.tsx`):** Designed for a small trusted group. Supports both manual personal Bearer tokens (`zv_mcp_<tokenId>.<secret>` minted from **Connect AI / MCP**) and full **MCP OAuth 2.1** (RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration, Client ID Metadata Documents, mandatory PKCE `S256`, RFC 8707 `resource` audience binding, rotating 90-day refresh tokens `zv_rt_...`, and RFC 7009 revocation) sharing the same `MCP_TOKENS` Cloudflare KV vault. Zwift OIDC tokens remain AES-256-GCM encrypted at rest keyed by the client-held secret.
 - **Planned Phase 2 — Two-Tier Public vs. Enhanced Mode:** Future follow-up to support a no-login **Public mode** (Rider ID only via `/mcp?riderId=<id>` and public web views backed by ZwiftPower + ZwiftRacing, with short edge caching and Cloudflare rate limiting) alongside **Enhanced mode** (logged-in Zwift Core + KV tokens unlocking solo rides, `.fit` streams, `zFTP`/`zMAP`/`VO2max`, and intervals) on the same `/mcp` endpoint via dynamic `tools/list`.
 
 ---

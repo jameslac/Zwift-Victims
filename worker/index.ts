@@ -2,6 +2,15 @@ import { handleMcpEndpoint } from './mcp';
 import { handleMcpTokensApi, sha256Hex } from './mcpAuth';
 import type { McpEnv } from './mcpAuth';
 import {
+  handleAuthorizationServerMetadata,
+  handleOAuthApproveApi,
+  handleOAuthClientInfoApi,
+  handleOAuthRegister,
+  handleOAuthRevoke,
+  handleOAuthToken,
+  handleProtectedResourceMetadata,
+} from './mcpOAuth';
+import {
   extractZwiftRacingData,
   extractZwiftRacingEventData,
   extractZwiftRacingRiderRankings,
@@ -463,6 +472,33 @@ export default {
       return handleMcpEndpoint(request, env);
     }
 
+    if (
+      url.pathname === '/.well-known/oauth-protected-resource' ||
+      url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
+      url.pathname === '/.well-known/oauth-protected-resource/mcp/'
+    ) {
+      return handleProtectedResourceMetadata(request);
+    }
+
+    if (
+      url.pathname === '/.well-known/oauth-authorization-server' ||
+      url.pathname === '/.well-known/openid-configuration'
+    ) {
+      return handleAuthorizationServerMetadata(request);
+    }
+
+    if (url.pathname === '/oauth/register') {
+      return handleOAuthRegister(request, env);
+    }
+
+    if (url.pathname === '/oauth/token') {
+      return handleOAuthToken(request, env);
+    }
+
+    if (url.pathname === '/oauth/revoke') {
+      return handleOAuthRevoke(request, env);
+    }
+
     if (url.pathname === '/api/health') {
       return jsonResponse({
         status: 'Online',
@@ -473,6 +509,14 @@ export default {
 
     if (url.pathname.startsWith('/api/') && isForbiddenCrossOrigin(request, url)) {
       return jsonResponse({ error: 'forbidden_origin' }, 403);
+    }
+
+    if (url.pathname === '/api/mcp/oauth/client-info') {
+      return handleOAuthClientInfoApi(request, env);
+    }
+
+    if (url.pathname === '/api/mcp/oauth/approve') {
+      return handleOAuthApproveApi(request, env);
     }
 
     if (url.pathname === '/api/mcp/tokens' || url.pathname.startsWith('/api/mcp/tokens/')) {

@@ -436,18 +436,24 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
 
           {clientTab === 'generic' && (
             <div className="space-y-2.5">
+              <div className="rounded-xl border border-accent/40 bg-accent/10 p-3 space-y-1.5 text-xs text-slate-200">
+                <p className="font-bold text-accent-text">
+                  Web Connectors (Gemini web, claude.ai — OAuth 2.1)
+                </p>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Paste the <strong>Streamable HTTP Endpoint</strong> URL above into your
+                  client&apos;s custom MCP / connector form, leave <strong>Client ID</strong> and{' '}
+                  <strong>Client secret</strong> <strong>blank</strong> (automatic OAuth 2.1
+                  registration), click <strong>Next</strong>, and approve on Zwift Victims.
+                </p>
+              </div>
               <CopySnippetBlock
-                label="Header (set on the connector / MCP server)"
+                label="Or Manual Header (for bearer-header MCP clients)"
                 copyId="generic-header"
                 copiedKey={copiedKey}
                 onCopy={(k, v) => void copyText(k, v)}
                 code={`Authorization: Bearer ${activeSnippetToken}`}
               />
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Add a remote MCP server / custom connector in your client using the endpoint URL
-                above (Streamable HTTP) and the header above. Use this for Gemini web, claude.ai,
-                or any client that has a &quot;custom connector / remote MCP&quot; form.
-              </p>
             </div>
           )}
 
@@ -510,20 +516,24 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
           )}
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Web apps (<code className="text-slate-300">claude.ai</code>,{' '}
-            <code className="text-slate-300">gemini.google.com</code>) connect by URL, but only
-            work if they allow a custom Authorization header (full OAuth sign-in is not built
-            yet). Otherwise, use <strong className="text-slate-300">Select &amp; Export</strong>{' '}
-            on Race History to attach CSVs directly.
+            Want a quick spreadsheet instead? Use{' '}
+            <strong className="text-slate-300">Select &amp; Export</strong> on Ride History to
+            download CSVs directly.
           </p>
         </div>
 
         {/* Active Tokens */}
         <div className="space-y-2.5 border-t border-slate-800 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              Active Tokens {!loading && configured ? `(${tokens.length}/10)` : ''}
-            </h3>
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                Active Tokens {!loading && configured ? `(${tokens.length}/10)` : ''}
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Includes both manually generated tokens and OAuth-connected apps (for example,{' '}
+                <code className="text-slate-300">OAuth: Gemini</code>).
+              </p>
+            </div>
             {tokens.length >= 2 && (
               <div className="flex items-center gap-1.5">
                 {confirmRevokeAll ? (

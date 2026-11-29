@@ -150,6 +150,23 @@ function installMockFetch(state: MockFetchState): () => void {
       );
     }
 
+    if (url.hostname === 'client.example' && url.pathname === '/oauth-client.json') {
+      return Response.json({
+        client_id: 'https://client.example/oauth-client.json',
+        client_name: 'Gemini Web Preview',
+        redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/zwift-test'],
+        token_endpoint_auth_method: 'none',
+      });
+    }
+
+    if (url.hostname === 'mismatch.example' && url.pathname === '/oauth-client.json') {
+      return Response.json({
+        client_id: 'https://other.example/oauth-client.json',
+        client_name: 'Mismatch Client',
+        redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/zwift-test'],
+      });
+    }
+
     if (url.hostname === 'us-or-rly101.zwift.com') {
       const token = auth.replace(/^Bearer\s+/, '');
       const isRider2002 = token === rider2002Token;
@@ -668,7 +685,22 @@ test('Worker MCP handles unconfigured KV gracefully and enforces origin & Stream
 
     const unauthRes = await callMcp(env, { jsonrpc: '2.0', id: 1, method: 'ping' });
     assert.equal(unauthRes.status, 401);
-    assert.ok(unauthRes.headers.get('WWW-Authenticate')?.includes('Bearer'));
+    const unauthHeader = unauthRes.headers.get('WWW-Authenticate') ?? '';
+    assert.ok(unauthHeader.includes('Bearer'));
+    assert.ok(
+      unauthHeader.includes(
+        'resource_metadata="https://zwift-victims.example/.well-known/oauth-protected-resource"',
+      ),
+    );
+    assert.ok(!unauthHeader.includes('error="invalid_token"'));
+
+    const badAuthRes = await callMcp(
+      env,
+      { jsonrpc: '2.0', id: 2, method: 'ping' },
+      'zv_mcp_invalid.token_value_123456789012345678901234',
+    );
+    assert.equal(badAuthRes.status, 401);
+    assert.ok(badAuthRes.headers.get('WWW-Authenticate')?.includes('error="invalid_token"'));
   } finally {
     restoreFetch();
   }
@@ -1107,6 +1139,535 @@ test('All 6 MCP tools work end-to-end with Streamable HTTP, FIT decoding, fitnes
     assert.equal(powerPayload.thresholds.zftpW, 264);
     assert.equal(powerPayload.thresholds.zrVelo, 615.4);
     assert.equal(powerPayload.thresholds.zrPhenotype, 'Puncheur');
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('MCP OAuth 2.1 supports discovery, DCR, CIMD, PKCE S256, audience binding, refresh rotation, and revocation', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const state: MockFetchState = {
+    currentAccessToken: accessToken,
+    currentRefreshToken: 'zwift-refresh-oauth-1',
+    fitS3Status: 200,
+    refreshCalls: 0,
+    fitBytes: buildSampleFitBuffer(60),
+  };
+  const restoreFetch = installMockFetch(state);
+
+  async function pkceChallenge(verifier: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    return Buffer.from(digest).toString('base64url');
+  }
+
+  try {
+    const kv = new MockKVNamespace();
+    const env = createEnv(kv);
+
+    // 1. Protected Resource Metadata & Authorization Server Metadata
+    const prmRes = await worker.fetch(
+      new Request('https://zwift-victims.example/.well-known/oauth-protected-resource'),
+      env,
+    );
+    assert.equal(prmRes.status, 200);
+    const prm = (await prmRes.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      scopes_supported: string[];
+    };
+    assert.equal(prm.resource, 'https://zwift-victims.example/mcp');
+    assert.deepEqual(prm.authorization_servers, ['https://zwift-victims.example']);
+    assert.ok(prm.scopes_supported.includes('mcp:read'));
+
+    const prmSubRes = await worker.fetch(
+      new Request('https://zwift-victims.example/.well-known/oauth-protected-resource/mcp'),
+      env,
+    );
+    assert.equal(prmSubRes.status, 200);
+
+    const asRes = await worker.fetch(
+      new Request('https://zwift-victims.example/.well-known/oauth-authorization-server'),
+      env,
+    );
+    assert.equal(asRes.status, 200);
+    const asMeta = (await asRes.json()) as {
+      issuer: string;
+      authorization_endpoint: string;
+      token_endpoint: string;
+      registration_endpoint: string;
+      revocation_endpoint: string;
+      code_challenge_methods_supported: string[];
+      client_id_metadata_document_supported: boolean;
+    };
+    assert.equal(asMeta.issuer, 'https://zwift-victims.example');
+    assert.equal(asMeta.authorization_endpoint, 'https://zwift-victims.example/oauth/authorize');
+    assert.equal(asMeta.token_endpoint, 'https://zwift-victims.example/oauth/token');
+    assert.equal(asMeta.registration_endpoint, 'https://zwift-victims.example/oauth/register');
+    assert.equal(asMeta.revocation_endpoint, 'https://zwift-victims.example/oauth/revoke');
+    assert.deepEqual(asMeta.code_challenge_methods_supported, ['S256']);
+    assert.equal(asMeta.client_id_metadata_document_supported, true);
+
+    // 2. Dynamic Client Registration validation & creation (public & confidential)
+    const badReg1 = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Evil HTTP',
+          redirect_uris: ['http://evil.example/cb'],
+        }),
+      }),
+      env,
+    );
+    assert.equal(badReg1.status, 400);
+
+    const badReg2 = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Fragment URI',
+          redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/test#frag'],
+        }),
+      }),
+      env,
+    );
+    assert.equal(badReg2.status, 400);
+
+    const regPublicRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Gemini',
+          redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/zwift-dcr'],
+          token_endpoint_auth_method: 'none',
+        }),
+      }),
+      env,
+    );
+    assert.equal(regPublicRes.status, 201);
+    const pubClient = (await regPublicRes.json()) as {
+      client_id: string;
+      client_secret?: string;
+    };
+    assert.ok(pubClient.client_id.startsWith('zv_cid_'));
+    assert.equal(pubClient.client_secret, undefined);
+
+    const regConfRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Confidential Connector',
+          redirect_uris: ['http://127.0.0.1:41999/callback'],
+          token_endpoint_auth_method: 'client_secret_post',
+        }),
+      }),
+      env,
+    );
+    assert.equal(regConfRes.status, 201);
+    const confClient = (await regConfRes.json()) as {
+      client_id: string;
+      client_secret: string;
+    };
+    assert.ok(confClient.client_secret.length >= 32);
+
+    // 3. Full Authorization Code + PKCE S256 flow via registered public client
+    const verifier = 'verifier-abcDEF_0123456789-abcdefghijklmnopqrstuvwxyz';
+    const challenge = await pkceChallenge(verifier);
+    const redirectUri = 'https://oauth-redirect.googleusercontent.com/r/zwift-dcr';
+    const resource = 'https://zwift-victims.example/mcp';
+
+    const infoUrl = new URL('https://zwift-victims.example/api/mcp/oauth/client-info');
+    infoUrl.searchParams.set('response_type', 'code');
+    infoUrl.searchParams.set('client_id', pubClient.client_id);
+    infoUrl.searchParams.set('redirect_uri', redirectUri);
+    infoUrl.searchParams.set('code_challenge', challenge);
+    infoUrl.searchParams.set('code_challenge_method', 'S256');
+    infoUrl.searchParams.set('resource', resource);
+    infoUrl.searchParams.set('state', 'state-xyz-123');
+
+    const infoRes = await worker.fetch(new Request(infoUrl.toString()), env);
+    assert.equal(infoRes.status, 200);
+    const infoJson = (await infoRes.json()) as {
+      configured: boolean;
+      clientName: string;
+      redirectOrigin: string;
+      resource: string;
+    };
+    assert.equal(infoJson.configured, true);
+    assert.equal(infoJson.clientName, 'Gemini');
+    assert.equal(infoJson.redirectOrigin, 'https://oauth-redirect.googleusercontent.com');
+    assert.equal(infoJson.resource, resource);
+
+    // SPA /oauth/authorize falls through to ASSETS
+    const spaRes = await worker.fetch(
+      new Request(`https://zwift-victims.example/oauth/authorize${infoUrl.search}`),
+      env,
+    );
+    assert.equal(spaRes.status, 200);
+
+    const approveRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/mcp/oauth/approve', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refreshToken: state.currentRefreshToken,
+          expiresAt: Date.now() + 3600_000,
+          clientId: pubClient.client_id,
+          redirectUri,
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          resource,
+          state: 'state-xyz-123',
+        }),
+      }),
+      env,
+    );
+    assert.equal(approveRes.status, 200);
+    const { redirectTo } = (await approveRes.json()) as { redirectTo: string };
+    const callbackUrl = new URL(redirectTo);
+    assert.equal(callbackUrl.origin + callbackUrl.pathname, redirectUri);
+    assert.equal(callbackUrl.searchParams.get('iss'), 'https://zwift-victims.example');
+    assert.equal(callbackUrl.searchParams.get('state'), 'state-xyz-123');
+    const authCode = callbackUrl.searchParams.get('code') ?? '';
+    assert.ok(authCode.startsWith('zv_code_'));
+
+    // Wrong verifier consumes single-use code and fails cleanly
+    const badVerifierRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: authCode,
+          client_id: pubClient.client_id,
+          redirect_uri: redirectUri,
+          code_verifier: 'wrong-verifier-that-definitely-fails-pkce-check-00000',
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(badVerifierRes.status, 400);
+
+    // Replay of consumed code must fail even with right verifier
+    const replayRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: authCode,
+          client_id: pubClient.client_id,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(replayRes.status, 400);
+
+    // Approve a fresh code and exchange properly
+    const approveRes2 = await worker.fetch(
+      new Request('https://zwift-victims.example/api/mcp/oauth/approve', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refreshToken: state.currentRefreshToken,
+          expiresAt: Date.now() + 3600_000,
+          clientId: pubClient.client_id,
+          redirectUri,
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          resource,
+        }),
+      }),
+      env,
+    );
+    const authCode2 = new URL(
+      ((await approveRes2.json()) as { redirectTo: string }).redirectTo,
+    ).searchParams.get('code')!;
+
+    // Wrong resource rejected (audience restriction)
+    const wrongResourceRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: authCode2,
+          client_id: pubClient.client_id,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource: 'https://other-mcp.example/mcp',
+        }),
+      }),
+      env,
+    );
+    assert.equal(wrongResourceRes.status, 400);
+
+    // Mint new code for happy exchange -> MCP tool call -> refresh rotation -> revocation
+    const approveRes3 = await worker.fetch(
+      new Request('https://zwift-victims.example/api/mcp/oauth/approve', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refreshToken: state.currentRefreshToken,
+          expiresAt: Date.now() + 3600_000,
+          clientId: pubClient.client_id,
+          redirectUri,
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          resource,
+        }),
+      }),
+      env,
+    );
+    const authCode3 = new URL(
+      ((await approveRes3.json()) as { redirectTo: string }).redirectTo,
+    ).searchParams.get('code')!;
+
+    const tokenRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: authCode3,
+          client_id: pubClient.client_id,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(tokenRes.status, 200);
+    const tokenJson = (await tokenRes.json()) as {
+      access_token: string;
+      token_type: string;
+      expires_in: number;
+      refresh_token: string;
+      scope: string;
+    };
+    assert.ok(tokenJson.access_token.startsWith('zv_mcp_'));
+    assert.ok(tokenJson.refresh_token.startsWith('zv_rt_'));
+    assert.equal(tokenJson.token_type, 'Bearer');
+    assert.equal(tokenJson.scope, 'mcp:read');
+
+    const mcpRes1 = await callMcp(
+      env,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_power_curve', arguments: { range: 'all' } },
+      },
+      tokenJson.access_token,
+    );
+    assert.equal(mcpRes1.status, 200);
+
+    // Token is audience-bound to origin/mcp
+    const crossHostRes = await worker.fetch(
+      new Request('https://other-host.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenJson.access_token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+      env,
+    );
+    assert.equal(crossHostRes.status, 401);
+
+    // 4. Refresh token rotation
+    const refreshRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokenJson.refresh_token,
+          client_id: pubClient.client_id,
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(refreshRes.status, 200);
+    const rotated = (await refreshRes.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+    assert.notEqual(rotated.access_token, tokenJson.access_token);
+    assert.notEqual(rotated.refresh_token, tokenJson.refresh_token);
+
+    // Old tokens are invalidated; new access token works
+    const oldAccessCheck = await callMcp(env, { jsonrpc: '2.0', id: 2, method: 'ping' }, tokenJson.access_token);
+    assert.equal(oldAccessCheck.status, 401);
+
+    const oldRefreshCheck = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokenJson.refresh_token,
+          client_id: pubClient.client_id,
+        }),
+      }),
+      env,
+    );
+    assert.equal(oldRefreshCheck.status, 400);
+
+    const newAccessCheck = await callMcp(
+      env,
+      { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      rotated.access_token,
+    );
+    assert.equal(newAccessCheck.status, 200);
+
+    // 5. Revocation endpoint (RFC 7009)
+    const revokeRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: rotated.refresh_token }),
+      }),
+      env,
+    );
+    assert.equal(revokeRes.status, 200);
+
+    const afterRevokeAccess = await callMcp(
+      env,
+      { jsonrpc: '2.0', id: 4, method: 'ping' },
+      rotated.access_token,
+    );
+    assert.equal(afterRevokeAccess.status, 401);
+
+    // 6. Client ID Metadata Documents (CIMD) + SSRF/mismatch rejection + confidential client auth
+    const cimdInfo = await worker.fetch(
+      new Request(
+        `https://zwift-victims.example/api/mcp/oauth/client-info?` +
+          new URLSearchParams({
+            response_type: 'code',
+            client_id: 'https://client.example/oauth-client.json',
+            redirect_uri: 'https://oauth-redirect.googleusercontent.com/r/zwift-test',
+            code_challenge: challenge,
+            code_challenge_method: 'S256',
+          }),
+      ),
+      env,
+    );
+    assert.equal(cimdInfo.status, 200);
+    const cimdJson = (await cimdInfo.json()) as { clientName: string };
+    assert.equal(cimdJson.clientName, 'Gemini Web Preview');
+
+    const badCimdMismatch = await worker.fetch(
+      new Request(
+        `https://zwift-victims.example/api/mcp/oauth/client-info?` +
+          new URLSearchParams({
+            response_type: 'code',
+            client_id: 'https://mismatch.example/oauth-client.json',
+            redirect_uri: 'https://oauth-redirect.googleusercontent.com/r/zwift-test',
+            code_challenge: challenge,
+            code_challenge_method: 'S256',
+          }),
+      ),
+      env,
+    );
+    assert.equal(badCimdMismatch.status, 400);
+
+    const ssrfCimd = await worker.fetch(
+      new Request(
+        `https://zwift-victims.example/api/mcp/oauth/client-info?` +
+          new URLSearchParams({
+            response_type: 'code',
+            client_id: 'https://127.0.0.1/oauth-client.json',
+            redirect_uri: 'http://127.0.0.1:41999/callback',
+            code_challenge: challenge,
+            code_challenge_method: 'S256',
+          }),
+      ),
+      env,
+    );
+    assert.equal(ssrfCimd.status, 400);
+
+    // Confidential client requires its client_secret on /oauth/token
+    const confApprove = await worker.fetch(
+      new Request('https://zwift-victims.example/api/mcp/oauth/approve', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refreshToken: state.currentRefreshToken,
+          expiresAt: Date.now() + 3600_000,
+          clientId: confClient.client_id,
+          redirectUri: 'http://127.0.0.1:41999/callback',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          resource,
+        }),
+      }),
+      env,
+    );
+    const confCode = new URL(
+      ((await confApprove.json()) as { redirectTo: string }).redirectTo,
+    ).searchParams.get('code')!;
+
+    const confMissingSecret = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: confCode,
+          client_id: confClient.client_id,
+          redirect_uri: 'http://127.0.0.1:41999/callback',
+          code_verifier: verifier,
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(confMissingSecret.status, 401);
+
+    const confGood = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: confCode,
+          client_id: confClient.client_id,
+          client_secret: confClient.client_secret,
+          redirect_uri: 'http://127.0.0.1:41999/callback',
+          code_verifier: verifier,
+          resource,
+        }),
+      }),
+      env,
+    );
+    assert.equal(confGood.status, 200);
   } finally {
     restoreFetch();
   }

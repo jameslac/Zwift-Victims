@@ -16,7 +16,7 @@ const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
     'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id',
-  'Access-Control-Expose-Headers': 'MCP-Protocol-Version',
+  'Access-Control-Expose-Headers': 'WWW-Authenticate, MCP-Protocol-Version',
   'Cache-Control': 'no-store',
 };
 
@@ -206,12 +206,15 @@ export async function handleMcpEndpoint(request: Request, env: McpEnv): Promise<
 
   const auth = await authenticateMcpRequest(request, env);
   if (!auth.ok) {
-    const headers: Record<string, string> | undefined =
-      auth.status === 401
-        ? {
-            'WWW-Authenticate': 'Bearer realm="zwift-victims-mcp", error="invalid_token"',
-          }
-        : undefined;
+    let headers: Record<string, string> | undefined;
+    if (auth.status === 401) {
+      const origin = new URL(request.url).origin;
+      const hasAuth = Boolean(request.headers.get('Authorization'));
+      const wwwAuth =
+        `Bearer realm="zwift-victims-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:read"` +
+        (hasAuth ? ', error="invalid_token"' : '');
+      headers = { 'WWW-Authenticate': wwwAuth };
+    }
     return mcpJsonResponse({ error: auth.error, message: auth.message }, auth.status, headers);
   }
 

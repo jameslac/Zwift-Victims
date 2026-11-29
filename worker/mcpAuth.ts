@@ -11,16 +11,21 @@ export interface McpEnv {
 }
 
 const MCP_TOKEN_PREFIX = 'zv_mcp_';
+const MCP_REFRESH_PREFIX = 'zv_rt_';
 const MAX_TOKENS_PER_RIDER = 10;
 const DEFAULT_TTL_DAYS = 90;
+const OAUTH_ACCESS_TTL_SEC = 86400; // 24 hours
+const OAUTH_REFRESH_TTL_SEC = 90 * 86400; // 90 days
 const MIN_TTL_DAYS = 1;
 const MAX_TTL_DAYS = 365;
 const LAST_USED_UPDATE_INTERVAL_MS = 15 * 60_000;
 const ZWIFT_REFRESH_BUFFER_MS = 2 * 60_000;
 const TOKEN_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_BEARER_RE = /^Bearer\s+zv_mcp_([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,128})$/;
+const TOKEN_VALUE_RE = /^zv_mcp_([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,128})$/;
+const REFRESH_VALUE_RE = /^zv_rt_([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,128})$/;
 
-const KV_SETUP_NOTE =
+export const KV_SETUP_NOTE =
   'Bind a Cloudflare KV namespace named MCP_TOKENS in wrangler.jsonc (or Worker Settings -> Bindings) to enable persistent MCP tokens.';
 
 export interface McpTokenSummary {
@@ -43,9 +48,15 @@ interface StoredMcpTokenRecord {
   keyCheck: string;
   iv: string;
   ciphertext: string;
+  oauthClientId?: string;
+  resource?: string;
+  accessExpiresAt?: string;
+  refreshKeyCheck?: string;
+  refreshIv?: string;
+  refreshCiphertext?: string;
 }
 
-interface EncryptedZwiftBundle {
+export interface EncryptedZwiftBundle {
   zwiftAccessToken: string;
   zwiftRefreshToken?: string;
   zwiftExpiresAt?: number;
@@ -72,7 +83,7 @@ function utf8Bytes(value: string): Uint8Array<ArrayBuffer> {
   return toArrayBufferBytes(encoder.encode(value));
 }
 
-function toBase64Url(bytes: Uint8Array): string {
+export function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
@@ -91,13 +102,13 @@ function fromBase64Url(input: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function randomBase64Url(byteLength: number): string {
+export function randomBase64Url(byteLength: number): string {
   const bytes = new Uint8Array(new ArrayBuffer(byteLength));
   crypto.getRandomValues(bytes);
   return toBase64Url(bytes);
 }
 
-async function sha256Buffer(value: string): Promise<ArrayBuffer> {
+export async function sha256Buffer(value: string): Promise<ArrayBuffer> {
   return crypto.subtle.digest('SHA-256', utf8Bytes(value));
 }
 
@@ -106,7 +117,7 @@ export async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function timingSafeEqualHex(a: string, b: string): boolean {
+export function timingSafeEqualHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) {
@@ -115,7 +126,7 @@ function timingSafeEqualHex(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function deriveAesKey(secret: string, pepper?: string): Promise<CryptoKey> {
+export async function deriveAesKey(secret: string, pepper?: string): Promise<CryptoKey> {
   const material = `zv-mcp-enc-v1:${secret}${pepper ? `:${pepper}` : ''}`;
   const rawKey = await sha256Buffer(material);
   return crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, [
@@ -124,14 +135,14 @@ async function deriveAesKey(secret: string, pepper?: string): Promise<CryptoKey>
   ]);
 }
 
-async function encryptBundle(
+export async function encryptJson(
   key: CryptoKey,
   aad: string,
-  bundle: EncryptedZwiftBundle,
+  payload: unknown,
 ): Promise<{ iv: string; ciphertext: string }> {
   const iv = new Uint8Array(new ArrayBuffer(12));
   crypto.getRandomValues(iv);
-  const plaintext = utf8Bytes(JSON.stringify(bundle));
+  const plaintext = utf8Bytes(JSON.stringify(payload));
   const encrypted = await crypto.subtle.encrypt(
     {
       name: 'AES-GCM',
@@ -147,12 +158,12 @@ async function encryptBundle(
   };
 }
 
-async function decryptBundle(
+export async function decryptJson<T>(
   key: CryptoKey,
   aad: string,
   ivB64: string,
   ciphertextB64: string,
-): Promise<EncryptedZwiftBundle | null> {
+): Promise<T | null> {
   try {
     const decrypted = await crypto.subtle.decrypt(
       {
@@ -163,22 +174,41 @@ async function decryptBundle(
       key,
       fromBase64Url(ciphertextB64),
     );
-    const parsed = JSON.parse(decoder.decode(decrypted)) as Partial<EncryptedZwiftBundle>;
-    if (typeof parsed.zwiftAccessToken !== 'string' || !parsed.zwiftAccessToken) return null;
-    return {
-      zwiftAccessToken: parsed.zwiftAccessToken,
-      zwiftRefreshToken:
-        typeof parsed.zwiftRefreshToken === 'string' && parsed.zwiftRefreshToken
-          ? parsed.zwiftRefreshToken
-          : undefined,
-      zwiftExpiresAt:
-        typeof parsed.zwiftExpiresAt === 'number' && Number.isFinite(parsed.zwiftExpiresAt)
-          ? parsed.zwiftExpiresAt
-          : undefined,
-    };
+    return JSON.parse(decoder.decode(decrypted)) as T;
   } catch {
     return null;
   }
+}
+
+export async function encryptBundle(
+  key: CryptoKey,
+  aad: string,
+  bundle: EncryptedZwiftBundle,
+): Promise<{ iv: string; ciphertext: string }> {
+  return encryptJson(key, aad, bundle);
+}
+
+export async function decryptBundle(
+  key: CryptoKey,
+  aad: string,
+  ivB64: string,
+  ciphertextB64: string,
+): Promise<EncryptedZwiftBundle | null> {
+  const parsed = await decryptJson<Partial<EncryptedZwiftBundle>>(key, aad, ivB64, ciphertextB64);
+  if (!parsed || typeof parsed.zwiftAccessToken !== 'string' || !parsed.zwiftAccessToken) {
+    return null;
+  }
+  return {
+    zwiftAccessToken: parsed.zwiftAccessToken,
+    zwiftRefreshToken:
+      typeof parsed.zwiftRefreshToken === 'string' && parsed.zwiftRefreshToken
+        ? parsed.zwiftRefreshToken
+        : undefined,
+    zwiftExpiresAt:
+      typeof parsed.zwiftExpiresAt === 'number' && Number.isFinite(parsed.zwiftExpiresAt)
+        ? parsed.zwiftExpiresAt
+        : undefined,
+  };
 }
 
 function tokenKvKey(tokenId: string): string {
@@ -193,7 +223,36 @@ function tokenAad(tokenId: string, riderId: number): string {
   return `zv-mcp:${tokenId}:${riderId}`;
 }
 
-function sanitizeLabel(raw: unknown): string {
+function refreshAad(tokenId: string, riderId: number): string {
+  return `zv-mcp-rt:${tokenId}:${riderId}`;
+}
+
+export function canonicalMcpResource(origin: string): string {
+  return `${origin}/mcp`;
+}
+
+export function normalizeResourceParam(
+  raw: unknown,
+  origin: string,
+): { ok: true; resource: string } | { ok: false } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, resource: canonicalMcpResource(origin) };
+  }
+  if (typeof raw !== 'string') return { ok: false };
+  try {
+    const parsed = new URL(raw);
+    if (parsed.origin !== origin) return { ok: false };
+    if (parsed.search || parsed.hash) return { ok: false };
+    if (parsed.pathname !== '/mcp' && parsed.pathname !== '/mcp/' && parsed.pathname !== '/') {
+      return { ok: false };
+    }
+    return { ok: true, resource: canonicalMcpResource(origin) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function sanitizeLabel(raw: unknown): string {
   if (typeof raw !== 'string') return 'MCP Client';
   // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
@@ -429,6 +488,286 @@ export async function revokeMcpToken(
   return true;
 }
 
+export async function mintOAuthMcpTokenPair(
+  env: McpEnv,
+  input: {
+    riderId: number;
+    riderName: string;
+    zwiftAccessToken: string;
+    zwiftRefreshToken?: string;
+    zwiftExpiresAt?: number;
+    clientId: string;
+    clientName: string;
+    resource: string;
+  },
+): Promise<
+  | {
+      ok: true;
+      accessToken: string;
+      refreshToken: string;
+      expiresIn: number;
+      scope: string;
+      metadata: McpTokenSummary;
+    }
+  | { ok: false; status: number; error: string; message: string }
+> {
+  const kv = env.MCP_TOKENS;
+  if (!kv) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'mcp_kv_not_configured',
+      message: KV_SETUP_NOTE,
+    };
+  }
+
+  const active = await listRiderMcpTokens(env, input.riderId);
+  if (active.length >= MAX_TOKENS_PER_RIDER) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'token_limit_reached',
+      message: `Maximum of ${MAX_TOKENS_PER_RIDER} active MCP tokens reached. Revoke an unused token first.`,
+    };
+  }
+
+  const tokenId = randomBase64Url(16);
+  const accessSecret = randomBase64Url(32);
+  const refreshSecret = randomBase64Url(32);
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + OAUTH_REFRESH_TTL_SEC * 1000).toISOString();
+  const accessExpiresAt = new Date(nowMs + OAUTH_ACCESS_TTL_SEC * 1000).toISOString();
+  const label = sanitizeLabel(`OAuth: ${input.clientName}`);
+
+  const keyCheck = await sha256Hex(`zv-mcp-chk-v1:${accessSecret}`);
+  const refreshKeyCheck = await sha256Hex(`zv-mcp-rt-chk-v1:${refreshSecret}`);
+
+  const accessAesKey = await deriveAesKey(accessSecret, env.MCP_TOKEN_PEPPER);
+  const { iv, ciphertext } = await encryptBundle(accessAesKey, tokenAad(tokenId, input.riderId), {
+    zwiftAccessToken: input.zwiftAccessToken,
+    zwiftRefreshToken: input.zwiftRefreshToken,
+    zwiftExpiresAt: input.zwiftExpiresAt,
+  });
+
+  const refreshAesKey = await deriveAesKey(refreshSecret, env.MCP_TOKEN_PEPPER);
+  const refreshEncrypted = await encryptJson(refreshAesKey, refreshAad(tokenId, input.riderId), {
+    accessSecret,
+  });
+
+  const record: StoredMcpTokenRecord = {
+    version: 1,
+    tokenId,
+    riderId: input.riderId,
+    riderName: input.riderName,
+    label,
+    createdAt,
+    expiresAt,
+    keyCheck,
+    iv,
+    ciphertext,
+    oauthClientId: input.clientId,
+    resource: input.resource,
+    accessExpiresAt,
+    refreshKeyCheck,
+    refreshIv: refreshEncrypted.iv,
+    refreshCiphertext: refreshEncrypted.ciphertext,
+  };
+
+  const summary: McpTokenSummary = {
+    tokenId,
+    label,
+    createdAt,
+    expiresAt,
+  };
+
+  await kv.put(tokenKvKey(tokenId), JSON.stringify(record), {
+    expirationTtl: OAUTH_REFRESH_TTL_SEC,
+  });
+  await writeRiderIndex(kv, input.riderId, [summary, ...active]);
+
+  return {
+    ok: true,
+    accessToken: `${MCP_TOKEN_PREFIX}${tokenId}.${accessSecret}`,
+    refreshToken: `${MCP_REFRESH_PREFIX}${tokenId}.${refreshSecret}`,
+    expiresIn: OAUTH_ACCESS_TTL_SEC,
+    scope: 'mcp:read',
+    metadata: summary,
+  };
+}
+
+export async function rotateOAuthMcpTokenPair(
+  env: McpEnv,
+  input: {
+    refreshToken: string;
+    clientId: string;
+    resource?: unknown;
+    origin: string;
+  },
+): Promise<
+  | {
+      ok: true;
+      accessToken: string;
+      refreshToken: string;
+      expiresIn: number;
+      scope: string;
+    }
+  | { ok: false; error: string; message: string }
+> {
+  const kv = env.MCP_TOKENS;
+  if (!kv) {
+    return { ok: false, error: 'invalid_grant', message: 'Token storage is unavailable.' };
+  }
+
+  const match = input.refreshToken.trim().match(REFRESH_VALUE_RE);
+  if (!match) {
+    return { ok: false, error: 'invalid_grant', message: 'Invalid refresh token format.' };
+  }
+  const [, tokenId, refreshSecret] = match;
+
+  const record = await loadTokenRecord(kv, tokenId);
+  const nowMs = Date.now();
+  if (
+    !record ||
+    Date.parse(record.expiresAt) <= nowMs ||
+    !record.refreshKeyCheck ||
+    !record.refreshIv ||
+    !record.refreshCiphertext
+  ) {
+    return { ok: false, error: 'invalid_grant', message: 'Refresh token is invalid or expired.' };
+  }
+
+  if (record.oauthClientId !== input.clientId) {
+    return {
+      ok: false,
+      error: 'invalid_grant',
+      message: 'Refresh token was not issued to this client.',
+    };
+  }
+
+  if (input.resource !== undefined && input.resource !== null && input.resource !== '') {
+    const resNorm = normalizeResourceParam(input.resource, input.origin);
+    if (!resNorm.ok || (record.resource && record.resource !== resNorm.resource)) {
+      return {
+        ok: false,
+        error: 'invalid_target',
+        message: 'Requested resource does not match original grant.',
+      };
+    }
+  }
+
+  const expectedRtCheck = await sha256Hex(`zv-mcp-rt-chk-v1:${refreshSecret}`);
+  if (!timingSafeEqualHex(record.refreshKeyCheck, expectedRtCheck)) {
+    return {
+      ok: false,
+      error: 'invalid_grant',
+      message: 'Refresh token verification failed.',
+    };
+  }
+
+  const refreshKey = await deriveAesKey(refreshSecret, env.MCP_TOKEN_PEPPER);
+  const rtPayload = await decryptJson<{ accessSecret?: unknown }>(
+    refreshKey,
+    refreshAad(record.tokenId, record.riderId),
+    record.refreshIv,
+    record.refreshCiphertext,
+  );
+  if (!rtPayload || typeof rtPayload.accessSecret !== 'string' || !rtPayload.accessSecret) {
+    return {
+      ok: false,
+      error: 'invalid_grant',
+      message: 'Unable to decrypt refresh token state.',
+    };
+  }
+
+  const oldAccessKey = await deriveAesKey(rtPayload.accessSecret, env.MCP_TOKEN_PEPPER);
+  const latestBundle = await decryptBundle(
+    oldAccessKey,
+    tokenAad(record.tokenId, record.riderId),
+    record.iv,
+    record.ciphertext,
+  );
+  if (!latestBundle) {
+    return {
+      ok: false,
+      error: 'invalid_grant',
+      message: 'Unable to decrypt linked Zwift session.',
+    };
+  }
+
+  const newAccessSecret = randomBase64Url(32);
+  const newRefreshSecret = randomBase64Url(32);
+  const newKeyCheck = await sha256Hex(`zv-mcp-chk-v1:${newAccessSecret}`);
+  const newRefreshKeyCheck = await sha256Hex(`zv-mcp-rt-chk-v1:${newRefreshSecret}`);
+
+  const newAccessKey = await deriveAesKey(newAccessSecret, env.MCP_TOKEN_PEPPER);
+  const encryptedBundle = await encryptBundle(
+    newAccessKey,
+    tokenAad(record.tokenId, record.riderId),
+    latestBundle,
+  );
+
+  const newRefreshKey = await deriveAesKey(newRefreshSecret, env.MCP_TOKEN_PEPPER);
+  const encryptedRt = await encryptJson(
+    newRefreshKey,
+    refreshAad(record.tokenId, record.riderId),
+    { accessSecret: newAccessSecret },
+  );
+
+  const grantExpMs = Date.parse(record.expiresAt);
+  const accessExpMs = Math.min(nowMs + OAUTH_ACCESS_TTL_SEC * 1000, grantExpMs);
+  const expiresIn = Math.max(1, Math.floor((accessExpMs - nowMs) / 1000));
+
+  const updated: StoredMcpTokenRecord = {
+    ...record,
+    keyCheck: newKeyCheck,
+    iv: encryptedBundle.iv,
+    ciphertext: encryptedBundle.ciphertext,
+    accessExpiresAt: new Date(accessExpMs).toISOString(),
+    lastUsedAt: new Date(nowMs).toISOString(),
+    refreshKeyCheck: newRefreshKeyCheck,
+    refreshIv: encryptedRt.iv,
+    refreshCiphertext: encryptedRt.ciphertext,
+  };
+
+  await kv.put(tokenKvKey(updated.tokenId), JSON.stringify(updated), {
+    expirationTtl: remainingTtlSeconds(updated.expiresAt),
+  });
+
+  return {
+    ok: true,
+    accessToken: `${MCP_TOKEN_PREFIX}${record.tokenId}.${newAccessSecret}`,
+    refreshToken: `${MCP_REFRESH_PREFIX}${record.tokenId}.${newRefreshSecret}`,
+    expiresIn,
+    scope: 'mcp:read',
+  };
+}
+
+export async function revokeMcpTokenByValue(env: McpEnv, rawToken: string): Promise<void> {
+  const kv = env.MCP_TOKENS;
+  if (!kv) return;
+  const trimmed = rawToken.trim();
+  const accessMatch = trimmed.match(TOKEN_VALUE_RE);
+  const refreshMatch = accessMatch ? null : trimmed.match(REFRESH_VALUE_RE);
+  const match = accessMatch ?? refreshMatch;
+  if (!match) return;
+
+  const [, tokenId, secret] = match;
+  const record = await loadTokenRecord(kv, tokenId);
+  if (!record) return;
+
+  if (accessMatch) {
+    const expected = await sha256Hex(`zv-mcp-chk-v1:${secret}`);
+    if (!timingSafeEqualHex(record.keyCheck, expected)) return;
+  } else {
+    if (!record.refreshKeyCheck) return;
+    const expected = await sha256Hex(`zv-mcp-rt-chk-v1:${secret}`);
+    if (!timingSafeEqualHex(record.refreshKeyCheck, expected)) return;
+  }
+
+  await revokeMcpToken(env, record.riderId, tokenId);
+}
+
 export async function revokeAllRiderMcpTokens(env: McpEnv, riderId: number): Promise<number> {
   const kv = env.MCP_TOKENS;
   if (!kv) return 0;
@@ -467,7 +806,13 @@ export async function authenticateMcpRequest(
   }
 
   const record = await loadTokenRecord(kv, parsed.tokenId);
-  if (!record || Date.parse(record.expiresAt) <= Date.now()) {
+  const reqOrigin = new URL(request.url).origin;
+  if (
+    !record ||
+    Date.parse(record.expiresAt) <= Date.now() ||
+    (record.accessExpiresAt && Date.parse(record.accessExpiresAt) <= Date.now()) ||
+    (record.resource && record.resource !== canonicalMcpResource(reqOrigin))
+  ) {
     return {
       ok: false,
       status: 401,
