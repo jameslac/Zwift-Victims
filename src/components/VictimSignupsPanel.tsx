@@ -11,6 +11,7 @@ import { buildZwiftPowerEventUrl } from '../lib/raceHistory';
 import { formatDistance, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 import type { GroupedVictimEvent } from '../lib/useVictimSignups';
+import InfoTooltip from './InfoTooltip';
 
 const TYPE_BADGE_TONE: Record<CalendarEventType, string> = {
   race: 'bg-accent/15 border-accent/40 text-accent-text',
@@ -57,22 +58,20 @@ export default function VictimSignupsPanel({
 }) {
   return (
     <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">
-              Upcoming Victim Signups
-            </h2>
-            {groupedEvents.length > 0 && (
-              <span className="rounded-full bg-amber-500/15 border border-amber-400/40 px-2.5 py-0.5 text-xs font-bold text-amber-300">
-                {groupedEvents.length} {groupedEvents.length === 1 ? 'event' : 'events'}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-400">
-            Upcoming events your favorited rivals have signed up for on ZwiftPower. Tap any event
-            to open it directly in the Zwift Companion App and join them.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">
+            Upcoming Victim Signups
+          </h2>
+          <InfoTooltip
+            label="About Upcoming Victim Signups"
+            text="Upcoming events your favorited rivals have signed up for on ZwiftPower. Tap any event to open it directly in the Zwift Companion App and join them."
+          />
+          {groupedEvents.length > 0 && (
+            <span className="rounded-full bg-amber-500/15 border border-amber-400/40 px-2.5 py-0.5 text-xs font-bold text-amber-300">
+              {groupedEvents.length} {groupedEvents.length === 1 ? 'event' : 'events'}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

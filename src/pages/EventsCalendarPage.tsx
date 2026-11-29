@@ -3,6 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { AppHeader } from '../components/AppShell';
 import EventCalendarCard from '../components/EventCalendarCard';
+import InfoTooltip from '../components/InfoTooltip';
 import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
 import {
@@ -216,31 +217,28 @@ export default function EventsCalendarPage() {
       />
 
       {/* Hero Header */}
-      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-100 tracking-tight">
-                Zwift Event Calendar
-              </h1>
-              {calendarState.status === 'loaded' && (
-                <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text tabular-nums">
-                  {events.length.toLocaleString()} upcoming
-                </span>
-              )}
-            </div>
-            <p className="text-xs sm:text-sm text-slate-400">
-              Search and filter upcoming Zwift events. Tap{' '}
-              <span className="text-slate-200 font-semibold">Open in Companion</span> on any event
-              to jump straight into the Zwift Companion App and join.
-            </p>
+      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-100 tracking-tight">
+              Zwift Event Calendar
+            </h1>
+            <InfoTooltip
+              label="About Zwift Event Calendar"
+              text="Search and filter upcoming Zwift events. Tap Open in Companion on any event to jump straight into the Zwift Companion App and join."
+            />
+            {calendarState.status === 'loaded' && (
+              <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text tabular-nums">
+                {events.length.toLocaleString()} upcoming
+              </span>
+            )}
           </div>
 
           <button
             type="button"
             onClick={handleRefreshAll}
             disabled={calendarState.status === 'loading'}
-            className="self-start sm:self-auto rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text disabled:opacity-50 transition-colors shrink-0"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text disabled:opacity-50 transition-colors shrink-0"
           >
             {calendarState.status === 'loading' ? 'Loading…' : 'Refresh'}
           </button>

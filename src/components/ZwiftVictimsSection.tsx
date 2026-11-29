@@ -17,6 +17,7 @@ import type { UnitSystem } from '../lib/units';
 import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
 import type { AsyncState } from '../lib/useRiderRaceHistory';
 import type { VictimSignupItem } from '../lib/useVictimSignups';
+import InfoTooltip from './InfoTooltip';
 
 function formatShortDate(sec: number | undefined): string {
   if (sec === undefined || sec === null || !Number.isFinite(sec)) return 'Unknown';
@@ -513,19 +514,18 @@ export default function ZwiftVictimsSection({
 
   return (
     <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">Zwift Victims</h2>
-            {otherFavorites.length > 0 && (
-              <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text">
-                {otherFavorites.length} {otherFavorites.length === 1 ? 'rival' : 'rivals'}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-400">
-            Pairwise same-category Head-to-Head Win/Loss records against your favorited rivals.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg sm:text-xl font-extrabold text-slate-100">Zwift Victims</h2>
+          <InfoTooltip
+            label="About Zwift Victims"
+            text="Pairwise same-category Head-to-Head Win/Loss records against your favorited rivals."
+          />
+          {otherFavorites.length > 0 && (
+            <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text">
+              {otherFavorites.length} {otherFavorites.length === 1 ? 'rival' : 'rivals'}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
