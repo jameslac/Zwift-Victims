@@ -6,6 +6,7 @@ import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import LazyActivityExportModal from '../components/LazyActivityExportModal';
 import { AppHeader, RiderContextBanner } from '../components/AppShell';
+import InfoTooltip from '../components/InfoTooltip';
 import {
   ActivityTypeBadge,
   MetricGrid,
@@ -814,15 +815,15 @@ function RiderRideHistoryView({
       <RiderContextBanner profile={profile} isOwnProfile={isOwnProfile} />
 
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg sm:text-xl font-extrabold text-slate-100">
               {isOwnProfile ? 'Ride History' : `${riderName} · Ride History`}
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              All Zwift activities merged across ZwiftPower, ZwiftRacing.app, and Zwift Core. Filter
-              by activity type or search, and click any event to inspect full standings and details.
-            </p>
+            <InfoTooltip
+              label="About Activity & Race History"
+              text="All Zwift activities merged across ZwiftPower, ZwiftRacing.app, and Zwift Core. Filter by activity type or search, and click any event to inspect full standings and details."
+            />
           </div>
           <Link
             to={isOwnProfile ? '/' : `/riders/${profile.id}`}
