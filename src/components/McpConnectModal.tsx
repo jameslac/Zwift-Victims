@@ -358,6 +358,11 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
             })}
           </div>
 
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Your Zwift session is stored encrypted on this app&apos;s server so your AI client can
+            query Zwift on your behalf. Revoke any token anytime.
+          </p>
+
           {mintedToken && (
             <div className="rounded-xl border border-accent/50 bg-accent/10 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">

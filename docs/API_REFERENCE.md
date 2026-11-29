@@ -72,12 +72,12 @@ The Worker exposes a stateless, read-only **Model Context Protocol (MCP)** endpo
 - **Opaque Per-User Token Format:** `zv_mcp_<tokenId>.<secret>` (`tokenId`: 16 random bytes base64url; `secret`: 32 random bytes base64url).
 - **Zero-Plaintext Server Storage:** The client retains `secret` (never stored in KV). The Worker stores `keyCheck = SHA-256("zv-mcp-chk-v1:" + secret)` and encrypts `{ zwiftAccessToken, zwiftRefreshToken, zwiftExpiresAt }` using **AES-256-GCM** keyed by `SHA-256("zv-mcp-enc-v1:" + secret + optionalPepper)` with `additionalData = "zv-mcp:<tokenId>:<riderId>"`.
 - **Automatic Zwift Refresh:** When an incoming `/mcp` call sees `zwiftExpiresAt` within 2 minutes of expiry (or receives an upstream `401`), the Worker exchanges `zwiftRefreshToken` with `secure.zwift.com` and re-encrypts the updated token bundle in KV with a fresh 12-byte IV.
-- **KV Provisioning (`MCP_TOKENS`):** To avoid breaking Cloudflare Workers Builds preview deployments (`code: 10021` when a `kv_namespaces` entry lacks a real `id`), `wrangler.jsonc` does not commit an unprovisioned `kv_namespaces` block. Provision in your Cloudflare account with:
+- **KV Provisioning (`MCP_TOKENS`):** Phase 1 targets a small trusted group using the KV keystore (a planned Phase 2 will add a no-login **Public mode** by Rider ID alongside **Enhanced mode**). To avoid breaking Cloudflare Workers Builds preview deployments (`code: 10021` when a `kv_namespaces` entry lacks a real `id`), `wrangler.jsonc` does not commit an unprovisioned `kv_namespaces` block. Because Cloudflare Workers Builds treats `wrangler.jsonc` as the source of truth (overwriting dashboard-only KV bindings on subsequent deploys), the recommended permanent setup is to create the production and preview KV namespaces and commit their real `id` and `preview_id` in `wrangler.jsonc`:
   ```bash
   npx wrangler kv namespace create MCP_TOKENS
   npx wrangler kv namespace create MCP_TOKENS --preview
   ```
-  Then bind `MCP_TOKENS` in `wrangler.jsonc` (with both `id` and `preview_id`) or via Cloudflare Dashboard Worker Settings → Bindings. Optional secret `MCP_TOKEN_PEPPER` adds server-side key peppering.
+  Then add `kv_namespaces: [{ binding: "MCP_TOKENS", id: "<prod-id>", preview_id: "<preview-id>" }]` to `wrangler.jsonc`. Keep optional `MCP_TOKEN_PEPPER` as a Cloudflare Worker secret (via Dashboard or `npx wrangler secret put MCP_TOKEN_PEPPER`) for server-side key peppering.
 
 ### Connecting Clients (Verified vs. Unverified)
 Every client needs the same two things: the endpoint URL (`https://<your-worker>/mcp`, Streamable HTTP) and an `Authorization: Bearer zv_mcp_...` header. The UI shows these first; client-specific snippets are only given where the format is documented.
