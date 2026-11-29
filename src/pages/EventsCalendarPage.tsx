@@ -35,7 +35,7 @@ export default function EventsCalendarPage() {
 
   const [windowDays, setWindowDays] = useState<EventWindowDays>(3);
   const [filters, setFilters] = useState<CalendarFilters>(DEFAULT_CALENDAR_FILTERS);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -144,8 +144,14 @@ export default function EventsCalendarPage() {
     return groups;
   }, [visibleEvents, filters.sortBy, nowMs]);
 
-  const activeAdvancedCount = useMemo(() => {
+  const activeFilterCount = useMemo(() => {
     let count = 0;
+    if (windowDays !== 3) count += 1;
+    if (filters.type !== 'all') count += 1;
+    if (filters.victimsOnly) count += 1;
+    if (filters.mySignupsOnly) count += 1;
+    if (filters.womensOnly) count += 1;
+    if (filters.minSignups > 0) count += 1;
     if (filters.world !== 'all') count += 1;
     if (filters.terrain !== 'all') count += 1;
     if (filters.categoryPen !== 'all') count += 1;
@@ -153,19 +159,9 @@ export default function EventsCalendarPage() {
     if (filters.timeOfDay !== 'all') count += 1;
     if (filters.sortBy !== 'start') count += 1;
     return count;
-  }, [filters]);
+  }, [filters, windowDays]);
 
-  const hasActiveFilter = useMemo(
-    () =>
-      filters.query.trim() !== '' ||
-      filters.type !== 'all' ||
-      filters.victimsOnly ||
-      filters.mySignupsOnly ||
-      filters.womensOnly ||
-      filters.minSignups > 0 ||
-      activeAdvancedCount > 0,
-    [filters, activeAdvancedCount],
-  );
+  const hasActiveFilter = filters.query.trim() !== '' || activeFilterCount > 0;
 
   function updateFilters(patch: Partial<CalendarFilters>) {
     setFilters((prev) => ({ ...prev, ...patch }));
@@ -174,6 +170,7 @@ export default function EventsCalendarPage() {
 
   function resetFilters() {
     setFilters(DEFAULT_CALENDAR_FILTERS);
+    setWindowDays(3);
     setVisibleLimit(PAGE_STEP);
   }
 
@@ -219,8 +216,8 @@ export default function EventsCalendarPage() {
       />
 
       {/* Hero Header */}
-      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-5 sm:p-7 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-100 tracking-tight">
@@ -233,53 +230,20 @@ export default function EventsCalendarPage() {
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-400">
-              Search and filter upcoming Zwift races, group rides, and workouts. Tap{' '}
+              Search and filter upcoming Zwift events. Tap{' '}
               <span className="text-slate-200 font-semibold">Open in Companion</span> on any event
               to jump straight into the Zwift Companion App and join.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label="Event calendar window"
-              className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 text-xs"
-            >
-              {(
-                [
-                  { days: 1 as const, label: '24h' },
-                  { days: 3 as const, label: '3 Days' },
-                  { days: 7 as const, label: '7 Days' },
-                ] as const
-              ).map((opt) => {
-                const active = windowDays === opt.days;
-                return (
-                  <button
-                    key={opt.days}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleWindowChange(opt.days)}
-                    className={`rounded-lg px-2.5 py-1 font-bold transition-colors ${
-                      active
-                        ? 'bg-accent text-accent-foreground'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleRefreshAll}
-              disabled={calendarState.status === 'loading'}
-              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text disabled:opacity-50 transition-colors"
-            >
-              {calendarState.status === 'loading' ? 'Loading…' : 'Refresh'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleRefreshAll}
+            disabled={calendarState.status === 'loading'}
+            className="self-start sm:self-auto rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text disabled:opacity-50 transition-colors shrink-0"
+          >
+            {calendarState.status === 'loading' ? 'Loading…' : 'Refresh'}
+          </button>
         </div>
 
         {(usedCoreFallback || zrError || signupsErrorCount > 0) && (
@@ -305,9 +269,9 @@ export default function EventsCalendarPage() {
         )}
       </section>
 
-      {/* Search & Filters */}
-      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-col sm:flex-row gap-2.5">
+      {/* Search & Collapsible Filters */}
+      <section className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
             <input
               type="search"
@@ -322,20 +286,32 @@ export default function EventsCalendarPage() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen((prev) => !prev)}
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
-                advancedOpen || activeAdvancedCount > 0
+                filtersOpen || activeFilterCount > 0
                   ? 'border-accent bg-accent/15 text-accent-text'
                   : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-slate-600'
               }`}
             >
               <span>Filters</span>
-              {activeAdvancedCount > 0 && (
-                <span className="rounded-full bg-accent px-1.5 py-0 text-[10px] font-extrabold text-accent-foreground">
-                  {activeAdvancedCount}
+              {activeFilterCount > 0 && (
+                <span className="rounded-full bg-accent px-1.5 py-0 text-[10px] font-extrabold text-accent-foreground tabular-nums">
+                  {activeFilterCount}
                 </span>
               )}
+              <svg
+                className={`w-3.5 h-3.5 transition-transform ${filtersOpen ? 'rotate-180' : ''}`}
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path
+                  fillRule="evenodd"
+                  d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                  clipRule="evenodd"
+                />
+              </svg>
             </button>
 
             {hasActiveFilter && (
@@ -350,228 +326,281 @@ export default function EventsCalendarPage() {
           </div>
         </div>
 
-        {/* Event Type Tabs */}
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Filter by event type"
-        >
-          {typeTabs.map((tab) => {
-            const active = filters.type === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => updateFilters({ type: tab.id })}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-accent border-accent text-accent-foreground'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
-                }`}
+        {/* Collapsible Filters Panel */}
+        {filtersOpen && (
+          <div className="space-y-3.5 border-t border-slate-800 pt-3.5">
+            {/* Day Window */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Date Window
+              </span>
+              <div
+                role="group"
+                aria-label="Event calendar window"
+                className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 text-xs"
               >
-                <span>{tab.label}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${
-                    active ? 'bg-black/20 text-accent-foreground' : 'bg-slate-800 text-slate-400'
+                {(
+                  [
+                    { days: 1 as const, label: '24h' },
+                    { days: 3 as const, label: '3 Days' },
+                    { days: 7 as const, label: '7 Days' },
+                  ] as const
+                ).map((opt) => {
+                  const active = windowDays === opt.days;
+                  return (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleWindowChange(opt.days)}
+                      className={`rounded-lg px-3 py-1 font-bold transition-colors ${
+                        active
+                          ? 'bg-accent text-accent-foreground'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Event Type Tabs */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Event Type
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filter by event type"
+              >
+                {typeTabs.map((tab) => {
+                  const active = filters.type === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateFilters({ type: tab.id })}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-accent border-accent text-accent-foreground'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${
+                          active
+                            ? 'bg-black/20 text-accent-foreground'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Quick Toggle Chips */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Quick Filters
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={filters.victimsOnly}
+                  onClick={() => updateFilters({ victimsOnly: !filters.victimsOnly })}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
+                    filters.victimsOnly
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-amber-400/50 hover:text-amber-300'
                   }`}
                 >
-                  {tab.count}
+                  <span aria-hidden="true">★</span>
+                  <span>Victims Going ({victimsGoingEventsCount})</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={filters.mySignupsOnly}
+                  onClick={() => updateFilters({ mySignupsOnly: !filters.mySignupsOnly })}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
+                    filters.mySignupsOnly
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-emerald-400/50 hover:text-emerald-300'
+                  }`}
+                >
+                  <span>✓ My Signups ({mySignupsCount})</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={filters.minSignups === 5}
+                  onClick={() =>
+                    updateFilters({ minSignups: filters.minSignups === 5 ? 0 : 5 })
+                  }
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    filters.minSignups === 5
+                      ? 'bg-accent/20 border-accent text-accent-text'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  5+ Riders
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={filters.minSignups === 20}
+                  onClick={() =>
+                    updateFilters({ minSignups: filters.minSignups === 20 ? 0 : 20 })
+                  }
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    filters.minSignups === 20
+                      ? 'bg-accent/20 border-accent text-accent-text'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  20+ Riders
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={filters.womensOnly}
+                  onClick={() => updateFilters({ womensOnly: !filters.womensOnly })}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    filters.womensOnly
+                      ? 'bg-accent/20 border-accent text-accent-text'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  Women Only
+                </button>
+              </div>
+            </div>
+
+            {/* Detailed Dropdown Filters */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-800/80 pt-3.5 text-xs">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  World
                 </span>
-              </button>
-            );
-          })}
-        </div>
+                <select
+                  value={filters.world}
+                  onChange={(e) => updateFilters({ world: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="all">All Worlds</option>
+                  {availableWorlds.map((w) => (
+                    <option key={w} value={w}>
+                      {w}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-        {/* Quick Toggle Chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={filters.victimsOnly}
-            onClick={() => updateFilters({ victimsOnly: !filters.victimsOnly })}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
-              filters.victimsOnly
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-amber-400/50 hover:text-amber-300'
-            }`}
-          >
-            <span aria-hidden="true">★</span>
-            <span>Victims Going ({victimsGoingEventsCount})</span>
-          </button>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Terrain
+                </span>
+                <select
+                  value={filters.terrain}
+                  onChange={(e) =>
+                    updateFilters({ terrain: e.target.value as 'all' | CalendarTerrain })
+                  }
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="all">Any Terrain</option>
+                  <option value="flat">Flat</option>
+                  <option value="hilly">Hilly</option>
+                  <option value="mountain">Mountain</option>
+                </select>
+              </label>
 
-          <button
-            type="button"
-            aria-pressed={filters.mySignupsOnly}
-            onClick={() => updateFilters({ mySignupsOnly: !filters.mySignupsOnly })}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors ${
-              filters.mySignupsOnly
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-emerald-400/50 hover:text-emerald-300'
-            }`}
-          >
-            <span>✓ My Signups ({mySignupsCount})</span>
-          </button>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Category Pen
+                </span>
+                <select
+                  value={filters.categoryPen}
+                  onChange={(e) => updateFilters({ categoryPen: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="all">Any Category</option>
+                  <option value="A">Cat A</option>
+                  <option value="B">Cat B</option>
+                  <option value="C">Cat C</option>
+                  <option value="D">Cat D</option>
+                  <option value="E">Cat E</option>
+                </select>
+              </label>
 
-          <button
-            type="button"
-            aria-pressed={filters.minSignups === 5}
-            onClick={() =>
-              updateFilters({ minSignups: filters.minSignups === 5 ? 0 : 5 })
-            }
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-              filters.minSignups === 5
-                ? 'bg-accent/20 border-accent text-accent-text'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
-            }`}
-          >
-            5+ Riders
-          </button>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Distance / Format
+                </span>
+                <select
+                  value={filters.distanceBucket}
+                  onChange={(e) =>
+                    updateFilters({ distanceBucket: e.target.value as DistanceBucket })
+                  }
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="all">Any Distance</option>
+                  <option value="short">Short (&lt; 20 km / 12 mi)</option>
+                  <option value="medium">Medium (20–40 km / 12–25 mi)</option>
+                  <option value="long">Long (&gt; 40 km / 25 mi)</option>
+                  <option value="timed">Time-Based</option>
+                </select>
+              </label>
 
-          <button
-            type="button"
-            aria-pressed={filters.minSignups === 20}
-            onClick={() =>
-              updateFilters({ minSignups: filters.minSignups === 20 ? 0 : 20 })
-            }
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-              filters.minSignups === 20
-                ? 'bg-accent/20 border-accent text-accent-text'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
-            }`}
-          >
-            20+ Riders
-          </button>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Local Time of Day
+                </span>
+                <select
+                  value={filters.timeOfDay}
+                  onChange={(e) => updateFilters({ timeOfDay: e.target.value as TimeOfDayBucket })}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="all">Any Time</option>
+                  <option value="morning">Morning (5am–12pm)</option>
+                  <option value="afternoon">Afternoon (12pm–5pm)</option>
+                  <option value="evening">Evening (5pm–10pm)</option>
+                  <option value="late_night">Late Night (10pm–5am)</option>
+                </select>
+              </label>
 
-          <button
-            type="button"
-            aria-pressed={filters.womensOnly}
-            onClick={() => updateFilters({ womensOnly: !filters.womensOnly })}
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-              filters.womensOnly
-                ? 'bg-accent/20 border-accent text-accent-text'
-                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
-            }`}
-          >
-            Women Only
-          </button>
-        </div>
-
-        {/* Collapsible Advanced Filters */}
-        {advancedOpen && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-800 pt-3.5 text-xs">
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                World
-              </span>
-              <select
-                value={filters.world}
-                onChange={(e) => updateFilters({ world: e.target.value })}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="all">All Worlds</option>
-                {availableWorlds.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Terrain
-              </span>
-              <select
-                value={filters.terrain}
-                onChange={(e) =>
-                  updateFilters({ terrain: e.target.value as 'all' | CalendarTerrain })
-                }
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="all">Any Terrain</option>
-                <option value="flat">Flat</option>
-                <option value="hilly">Hilly</option>
-                <option value="mountain">Mountain</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Category Pen
-              </span>
-              <select
-                value={filters.categoryPen}
-                onChange={(e) => updateFilters({ categoryPen: e.target.value })}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="all">Any Category</option>
-                <option value="A">Cat A</option>
-                <option value="B">Cat B</option>
-                <option value="C">Cat C</option>
-                <option value="D">Cat D</option>
-                <option value="E">Cat E</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Distance / Format
-              </span>
-              <select
-                value={filters.distanceBucket}
-                onChange={(e) =>
-                  updateFilters({ distanceBucket: e.target.value as DistanceBucket })
-                }
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="all">Any Distance</option>
-                <option value="short">Short (&lt; 20 km / 12 mi)</option>
-                <option value="medium">Medium (20–40 km / 12–25 mi)</option>
-                <option value="long">Long (&gt; 40 km / 25 mi)</option>
-                <option value="timed">Time-Based</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Local Time of Day
-              </span>
-              <select
-                value={filters.timeOfDay}
-                onChange={(e) => updateFilters({ timeOfDay: e.target.value as TimeOfDayBucket })}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="all">Any Time</option>
-                <option value="morning">Morning (5am–12pm)</option>
-                <option value="afternoon">Afternoon (12pm–5pm)</option>
-                <option value="evening">Evening (5pm–10pm)</option>
-                <option value="late_night">Late Night (10pm–5am)</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Sort By
-              </span>
-              <select
-                value={filters.sortBy}
-                onChange={(e) => updateFilters({ sortBy: e.target.value as CalendarSortKey })}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
-              >
-                <option value="start">Soonest Start Time</option>
-                <option value="signups">Most Signed Up</option>
-                <option value="shortest">Shortest Distance</option>
-                <option value="longest">Longest Distance</option>
-                <option value="climbing">Most Elevation Gain</option>
-              </select>
-            </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Sort By
+                </span>
+                <select
+                  value={filters.sortBy}
+                  onChange={(e) => updateFilters({ sortBy: e.target.value as CalendarSortKey })}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-accent"
+                >
+                  <option value="start">Soonest Start Time</option>
+                  <option value="signups">Most Signed Up</option>
+                  <option value="shortest">Shortest Distance</option>
+                  <option value="longest">Longest Distance</option>
+                  <option value="climbing">Most Elevation Gain</option>
+                </select>
+              </label>
+            </div>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-t border-slate-800/80 pt-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-t border-slate-800/80 pt-2">
           <span>
             Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
-            <strong className="text-slate-200">{events.length}</strong> upcoming events
+            <strong className="text-slate-200">{events.length}</strong> events (
+            {windowDays === 1 ? '24h' : `${windowDays}d`})
           </span>
           <span className="text-[11px] text-slate-500">
             {signupsLoading
