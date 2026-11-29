@@ -11,5 +11,19 @@
   "observability": {
     "enabled": true
   },
-  "previews": {}
+  "kv_namespaces": [
+    {
+      "binding": "MCP_TOKENS",
+      "id": "9905ad1c94d041a389051ab4c049d942",
+      "preview_id": "c4bbc66e96e7497292a3ec30e3de20c7"
+    }
+  ],
+  "previews": {
+    "kv_namespaces": [
+      {
+        "binding": "MCP_TOKENS",
+        "id": "c4bbc66e96e7497292a3ec30e3de20c7"
+      }
+    ]
+  }
 }
