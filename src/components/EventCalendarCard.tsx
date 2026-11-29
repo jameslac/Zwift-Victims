@@ -21,7 +21,7 @@ import {
   buildZwifterBikesRouteUrl,
   decodeHtmlEntities,
   subgroupCategoryLabel,
-} from '../lib/raceHistory';
+} from '../lib/rideHistory';
 import { formatDistance, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 

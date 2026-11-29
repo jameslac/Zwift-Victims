@@ -1,6 +1,6 @@
 import type { ZwiftPowerProfile } from '../api/zwiftCore';
 import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
-import { isRaceEntry } from './raceHistory';
+import { isRaceEntry } from './rideHistory';
 
 /**
  * Standard power-curve durations from 1 second up to 1 hour (3600 seconds),

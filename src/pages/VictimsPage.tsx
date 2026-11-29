@@ -6,7 +6,7 @@ import VictimSignupsPanel from '../components/VictimSignupsPanel';
 import ZwiftVictimsSection from '../components/ZwiftVictimsSection';
 import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 import { useVictimSignups } from '../lib/useVictimSignups';
 
 type VictimsSubTab = 'rivals' | 'signups';
@@ -26,7 +26,7 @@ export default function VictimsPage() {
   }, []);
 
   const profileId = profile?.id ?? 0;
-  const { zpState, zrState, mergedRaces } = useRiderRaceHistory(profileId);
+  const { zpState, zrState, mergedRaces } = useRiderRideHistory(profileId);
   const {
     signupsByRiderId,
     groupedUpcomingEvents,

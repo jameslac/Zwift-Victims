@@ -7,7 +7,7 @@ import {
   formatEventDateTimeShort,
 } from '../lib/eventCalendar';
 import type { CalendarEventType } from '../lib/eventCalendar';
-import { buildZwiftPowerEventUrl } from '../lib/raceHistory';
+import { buildZwiftPowerEventUrl } from '../lib/rideHistory';
 import { formatDistance, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 import type { GroupedVictimEvent } from '../lib/useVictimSignups';

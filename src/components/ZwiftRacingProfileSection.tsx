@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
 import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { ordinal } from '../lib/headToHead';
-import type { AsyncState } from '../lib/useRiderRaceHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 import {
   buildFactorBreakdown,
   buildPhenotypeProfile,

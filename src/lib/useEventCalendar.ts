@@ -12,7 +12,7 @@ import {
   normalizeCoreUpcomingEvents,
 } from './eventCalendar';
 import type { CalendarEvent, EventWindowDays } from './eventCalendar';
-import type { AsyncState } from './raceHistory';
+import type { AsyncState } from './rideHistory';
 
 const CACHE_TTL_MS = 5 * 60_000;
 

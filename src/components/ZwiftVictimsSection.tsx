@@ -11,11 +11,11 @@ import {
 } from '../lib/eventCalendar';
 import { computeHeadToHead } from '../lib/headToHead';
 import type { HeadToHeadOutcome } from '../lib/headToHead';
-import type { MergedRace } from '../lib/raceHistory';
+import type { MergedRace } from '../lib/rideHistory';
 import { formatDistance } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
-import type { AsyncState } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 import type { VictimSignupItem } from '../lib/useVictimSignups';
 import InfoTooltip from './InfoTooltip';
 
@@ -92,7 +92,7 @@ function VictimRow({
     zpState: friendZpState,
     zrState: friendZrState,
     mergedRaces: friendRaces,
-  } = useRiderRaceHistory(friend.id);
+  } = useRiderRideHistory(friend.id);
 
   const isLoading =
     profileZpState.status === 'loading' ||

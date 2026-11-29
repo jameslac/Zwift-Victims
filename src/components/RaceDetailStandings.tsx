@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ZwiftProfile } from '../api/zwiftCore';
 import { useFavorites } from '../lib/FavoritesContext';
-import { ordinal } from '../lib/raceHistory';
+import { ordinal } from '../lib/rideHistory';
 import type {
   ExpectedPositionMode,
   PenOption,

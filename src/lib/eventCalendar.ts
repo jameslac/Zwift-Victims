@@ -2,7 +2,7 @@ import type { ZwiftEventSubgroup, ZwiftPublicEvent } from '../api/zwiftCore';
 import type { ZwiftPowerEventListItem } from '../api/zwiftPower';
 import type { ZwiftRacingUpcomingEvent } from '../api/zwiftRacing';
 import type { FavoriteRider } from './FavoritesContext';
-import { decodeHtmlEntities, formatZwiftWorld, subgroupCategoryLabel } from './raceHistory';
+import { decodeHtmlEntities, formatZwiftWorld, subgroupCategoryLabel } from './rideHistory';
 import { lookupZwiftRoute } from './zwiftRoutes';
 
 export type EventWindowDays = 1 | 3 | 7;
