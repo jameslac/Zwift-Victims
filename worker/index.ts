@@ -1,6 +1,8 @@
 import {
   extractZwiftRacingData,
   extractZwiftRacingEventData,
+  extractZwiftRacingRiderRankings,
+  extractZwiftRacingTierPopulation,
   extractZwiftRacingUpcomingEvents,
 } from './seroval';
 
@@ -309,14 +311,32 @@ async function fetchZwiftRacingHtml(upstreamPath: string): Promise<string | Resp
   return upstream.text();
 }
 
-async function handleZwiftRacing(request: Request, path: string): Promise<Response> {
+async function handleZwiftRacing(
+  request: Request,
+  path: string,
+  searchParams: URLSearchParams,
+): Promise<Response> {
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405);
 
   const upcomingEventsMatch = path === '/events';
-  const riderMatch = upcomingEventsMatch ? null : path.match(/^\/riders\/(\d+)$/);
+  const refRanksMatch = path === '/reference/ranks';
+  const riderRankingsMatch =
+    upcomingEventsMatch || refRanksMatch ? null : path.match(/^\/riders\/(\d+)\/rankings$/);
+  const riderMatch =
+    upcomingEventsMatch || refRanksMatch || riderRankingsMatch
+      ? null
+      : path.match(/^\/riders\/(\d+)$/);
   const eventMatch =
-    upcomingEventsMatch || riderMatch ? null : path.match(/^\/events\/(\d+)$/);
-  if (!upcomingEventsMatch && !riderMatch && !eventMatch) {
+    upcomingEventsMatch || refRanksMatch || riderRankingsMatch || riderMatch
+      ? null
+      : path.match(/^\/events\/(\d+)$/);
+  if (
+    !upcomingEventsMatch &&
+    !refRanksMatch &&
+    !riderRankingsMatch &&
+    !riderMatch &&
+    !eventMatch
+  ) {
     return json({ error: 'not_allowed' }, 403);
   }
 
@@ -328,6 +348,32 @@ async function handleZwiftRacing(request: Request, path: string): Promise<Respon
     if (htmlOrErr instanceof Response) return htmlOrErr;
     const events = extractZwiftRacingUpcomingEvents(htmlOrErr);
     return json({ events }, 200);
+  }
+
+  if (refRanksMatch) {
+    const rawJersey = searchParams.get('jersey') ?? 'gc';
+    if (!/^(gc|sprint|climb|tt)$/.test(rawJersey)) {
+      return json({ error: 'invalid_jersey' }, 400);
+    }
+    const upstreamPath =
+      rawJersey === 'gc' ? '/reference/ranks' : `/reference/ranks?jersey=${rawJersey}`;
+    const htmlOrErr = await fetchZwiftRacingHtml(upstreamPath);
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const data = extractZwiftRacingTierPopulation(htmlOrErr);
+    if (!data) {
+      return json({ error: 'zwiftracing_ranks_not_found' }, 404);
+    }
+    return json(data, 200);
+  }
+
+  if (riderRankingsMatch) {
+    const htmlOrErr = await fetchZwiftRacingHtml(`/riders/${riderRankingsMatch[1]}/rankings`);
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const data = extractZwiftRacingRiderRankings(htmlOrErr);
+    if (!data.rankings && !data.rider) {
+      return json({ error: 'zwiftracing_rankings_not_found' }, 404);
+    }
+    return json(data, 200);
   }
 
   if (riderMatch) {
@@ -732,7 +778,11 @@ export default {
     }
 
     if (url.pathname.startsWith('/api/zwiftracing/')) {
-      return handleZwiftRacing(request, url.pathname.slice('/api/zwiftracing'.length));
+      return handleZwiftRacing(
+        request,
+        url.pathname.slice('/api/zwiftracing'.length),
+        url.searchParams,
+      );
     }
 
     if (url.pathname.startsWith('/api/')) return json({ error: 'not_found' }, 404);

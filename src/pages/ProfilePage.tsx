@@ -404,7 +404,11 @@ export default function ProfilePage({
 
       {/* Tab 2: ZwiftRacing & Phenotype */}
       {subTab === 'zwiftracing' && (
-        <ZwiftRacingProfileSection profileId={profile.id} zrState={zrState} />
+        <ZwiftRacingProfileSection
+          profileId={profile.id}
+          isOwnProfile={isOwnProfile}
+          zrState={zrState}
+        />
       )}
 
       {/* Tab 3: Power Curve & Interval Bests */}
