@@ -456,6 +456,40 @@ function installMockFetch(state: MockFetchState): () => void {
           { status: 200, headers: { 'Content-Type': 'text/html' } },
         );
       }
+      if (url.pathname === '/riders/1001/rankings') {
+        const payload = JSON.stringify({
+          matches: [
+            {
+              l: {
+                riderId: 1001,
+                velo: { race: 615.4 },
+                ladder: { gc: { tier: 3, division: 2, points: 1234, pointsToNext: 66 } },
+              },
+            },
+            {
+              l: {
+                riderId: 1001,
+                days: 90,
+                competitions: {
+                  gc: {
+                    places: { overall: { rank: 10, total: 100 } },
+                    breakdown: {
+                      points: 1234,
+                      counted: [
+                        { eventId: '9001', title: 'ZRL Tuesday Crit', time: 1763661600, adds: 55, position: 3, finishers: 24 },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        });
+        return new Response(
+          `<!doctype html><html><script>window.$_TSR={};$_TSR.router=($R=>${payload})($R["tsr"]);</script></html>`,
+          { status: 200, headers: { 'Content-Type': 'text/html' } },
+        );
+      }
       if (url.pathname === '/events/9001') {
         return new Response(
           buildZrHtml({
@@ -675,7 +709,7 @@ test('Token minting encrypts Zwift secrets at rest, refreshes expired access tok
         body: JSON.stringify({
           refreshToken: state.currentRefreshToken,
           expiresAt: Date.now() + 30_000,
-          label: 'Laptop Gemini CLI',
+          label: 'Laptop Antigravity CLI',
           ttlDays: 30,
         }),
       }),
@@ -833,7 +867,7 @@ test('All 6 MCP tools work end-to-end with Streamable HTTP, FIT decoding, fitnes
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
     };
-    assert.equal(listJson.result.tools.length, 6);
+    assert.equal(listJson.result.tools.length, 7);
     for (const tool of listJson.result.tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
     }
@@ -1035,6 +1069,25 @@ test('All 6 MCP tools work end-to-end with Streamable HTTP, FIT decoding, fitnes
     ) as { detectedEfforts: Array<{ avgPowerW: number }> };
     assert.equal(effortsPayload.detectedEfforts.length, 2);
     assert.equal(effortsPayload.detectedEfforts[0].avgPowerW, 320);
+
+    // 6b. get_rankings
+    const rankRes = await callMcp(
+      env,
+      {
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'get_rankings', arguments: { jersey: 'gc', includeBreakdown: true } },
+      },
+      token,
+    );
+    const rankPayload = JSON.parse(
+      ((await rankRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]
+        .text,
+    ) as { jerseys: Array<{ jersey: string; points: number; countedRaces: unknown[] }> };
+    assert.equal(rankPayload.jerseys.length, 1);
+    assert.equal(rankPayload.jerseys[0].points, 1234);
+    assert.equal(rankPayload.jerseys[0].countedRaces.length, 1);
 
     // 7. get_power_curve
     const powerRes = await callMcp(

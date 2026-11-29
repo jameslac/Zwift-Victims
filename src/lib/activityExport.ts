@@ -1,5 +1,5 @@
-import { formatZwiftWorld, zpNum } from './raceHistory';
-import type { MergedRace } from './raceHistory';
+import { formatZwiftWorld, zpNum } from './rideHistory';
+import type { MergedRace } from './rideHistory';
 
 export interface TelemetrySample {
   elapsedSec: number;

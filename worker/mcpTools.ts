@@ -18,8 +18,9 @@ import {
   getActivityIdStr,
   mergeActivities,
   zpNum,
-} from '../src/lib/raceHistory';
-import type { ActivityType, MergedRace } from '../src/lib/raceHistory';
+} from '../src/lib/rideHistory';
+import type { ActivityType, MergedRace } from '../src/lib/rideHistory';
+import { formatTierName } from '../src/lib/zwiftRacingRankings';
 import { buildPenOptions, formatPhenotype, mergePenStandings } from '../src/lib/raceStandings';
 import {
   DEFAULT_MCP_STREAM_FIELDS,
@@ -42,6 +43,7 @@ import {
   fetchZwiftMeProfile,
   fetchZwiftPowerJson,
   fetchZwiftRacingEventData,
+  fetchZwiftRacingRankingsData,
   fetchZwiftRacingRiderData,
 } from './zwiftUpstream';
 
@@ -272,6 +274,30 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         },
       },
       required: ['activityId'],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY_ANNOTATIONS,
+  },
+  {
+    name: 'get_rankings',
+    title: 'Get ZwiftRacing Rankings (Tier Ladder)',
+    description:
+      'Get the authenticated rider’s ZwiftRacing.app ranking ladder (GC, Sprint, Climb, TT jerseys): tier/division, points, points to next tier, overall/category/age/gender place, and optionally the race results currently counting toward each jersey (with points awarded and expiry).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jersey: {
+          type: 'string',
+          enum: ['all', 'gc', 'sprint', 'climb', 'tt'],
+          default: 'all',
+          description: 'Which jersey ladder(s) to return (default "all").',
+        },
+        includeBreakdown: {
+          type: 'boolean',
+          default: false,
+          description: 'Include the top counted races (max 10 per jersey) and expiry info.',
+        },
+      },
       additionalProperties: false,
     },
     annotations: READ_ONLY_ANNOTATIONS,
@@ -1207,6 +1233,53 @@ async function handleGetRaceResults(args: Record<string, unknown>, session: McpS
   };
 }
 
+async function handleGetRankings(args: Record<string, unknown>, session: McpSession) {
+  const jersey = args.jersey === undefined ? 'all' : args.jersey;
+  if (jersey !== 'all' && jersey !== 'gc' && jersey !== 'sprint' && jersey !== 'climb' && jersey !== 'tt') {
+    throw new McpToolError('jersey must be one of: all, gc, sprint, climb, tt.');
+  }
+  const includeBreakdown = args.includeBreakdown === true;
+  const data = await fetchZwiftRacingRankingsData(session.riderId);
+  if (!data.rider && !data.rankings) {
+    throw new McpToolError('No ZwiftRacing.app rankings found for this rider.');
+  }
+
+  const ids = (jersey === 'all' ? ['gc', 'sprint', 'climb', 'tt'] : [jersey]) as Array<
+    'gc' | 'sprint' | 'climb' | 'tt'
+  >;
+  const jerseys = ids.map((id) => {
+    const ladder = data.rider?.ladder?.[id] ?? null;
+    const detail = data.rankings?.competitions?.[id] ?? null;
+    const places = detail?.places ?? ladder?.places ?? null;
+    return {
+      jersey: id,
+      tier: formatTierName(ladder ?? undefined),
+      points: ladder?.points ?? detail?.breakdown?.points ?? null,
+      pointsToNext: ladder?.pointsToNext ?? null,
+      peakTier: ladder?.peak ? formatTierName(ladder.peak) : null,
+      places: places ?? null,
+      countedRaces: includeBreakdown
+        ? (detail?.breakdown?.counted ?? []).slice(0, 10).map((c) => ({
+            eventId: c.eventId ?? null,
+            title: c.title ?? null,
+            date: c.time ? new Date(c.time * 1000).toISOString().slice(0, 10) : null,
+            position: c.position ?? null,
+            finishers: c.finishers ?? null,
+            pointsAdded: c.adds ?? null,
+            expiresAt: c.expiresAt ? new Date(c.expiresAt * 1000).toISOString().slice(0, 10) : null,
+          }))
+        : undefined,
+    };
+  });
+
+  return {
+    riderId: session.riderId,
+    riderName: session.riderName,
+    windowDays: data.rankings?.days ?? null,
+    jerseys,
+  };
+}
+
 async function handleGetIntervals(args: Record<string, unknown>, session: McpSession) {
   const activityId = parseNumericIdArg(args.activityId, 'activityId');
   const mode = args.mode === undefined ? 'auto' : args.mode;
@@ -1280,6 +1353,8 @@ export async function executeMcpTool(
       return handleGetPowerCurve(args, session);
     case 'get_race_results':
       return handleGetRaceResults(args, session);
+    case 'get_rankings':
+      return handleGetRankings(args, session);
     case 'get_intervals':
       return handleGetIntervals(args, session);
     default:

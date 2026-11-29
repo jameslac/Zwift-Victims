@@ -1,4 +1,4 @@
-import type { MergedRace } from './raceHistory';
+import type { MergedRace } from './rideHistory';
 
 export type HeadToHeadOutcome = 'win' | 'loss' | 'tie';
 

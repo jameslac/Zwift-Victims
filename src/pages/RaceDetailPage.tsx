@@ -43,8 +43,8 @@ import {
   resolveSubgroupForCategory,
   zpNum,
   zpVal,
-} from '../lib/raceHistory';
-import type { AsyncState, MergedRace } from '../lib/raceHistory';
+} from '../lib/rideHistory';
+import type { AsyncState, MergedRace } from '../lib/rideHistory';
 import { buildPenOptions, makeSplit, mergePenStandings } from '../lib/raceStandings';
 import type { ExpectedPositionMode, PenOption, PowerCurveSplits } from '../lib/raceStandings';
 import {
@@ -976,7 +976,7 @@ export default function RaceDetailPage() {
         onUnitsChange={setUnits}
         onLogout={logout}
         backTo={historyPath}
-        backLabel="← History"
+        backLabel="← Ride History"
       />
 
       {/* Compact Race Hero Header */}

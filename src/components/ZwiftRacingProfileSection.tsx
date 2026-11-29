@@ -2,12 +2,11 @@ import { useId, useMemo, useState } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
 import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { ordinal } from '../lib/headToHead';
-import type { AsyncState } from '../lib/useRiderRaceHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 import {
   buildFactorBreakdown,
   buildPhenotypeProfile,
   buildRaceBreakdown,
-  buildRankingsSummary,
   buildVeloSummary,
   buildZwiftRacingRiderUrl,
   decodeHtmlEntities,
@@ -21,13 +20,13 @@ import type {
   PhenotypeAxis,
   PhenotypeProfile,
   RaceBreakdown,
-  RankingsSummary,
   VeloScaleMode,
   VeloSeriesResult,
   VeloSystem,
   VeloTier,
   VeloTimelinePoint,
 } from '../lib/zwiftRacingProfile';
+import ZwiftRacingRankingsSection from './ZwiftRacingRankingsSection';
 
 const CHART_WIDTH = 760;
 const CHART_HEIGHT = 270;
@@ -836,84 +835,7 @@ function PhenotypeRadarCard({
   );
 }
 
-function DisciplineGauge({
-  label,
-  percentile,
-  delta7d,
-  place,
-  total,
-  tier,
-}: {
-  label: string;
-  percentile: number | null;
-  delta7d: number | null;
-  place?: number;
-  total?: number;
-  tier?: VeloTier;
-}) {
-  const r = 20;
-  const c = 2 * Math.PI * r;
-  const pct = percentile ?? 0;
-  const filled = (pct / 100) * c;
-  const strokeColor = tier?.backgroundColor ?? (pct >= 80 ? '#fc6719' : '#38bdf8');
-
-  return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2 flex flex-col items-center text-center gap-1">
-      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-        {label}
-      </span>
-      <svg viewBox="0 0 52 52" className="w-12 h-12" aria-hidden="true">
-        <circle cx="26" cy="26" r={r} fill="none" stroke="#1e293b" strokeWidth="5" />
-        {percentile !== null && pct > 0 && (
-          <circle
-            cx="26"
-            cy="26"
-            r={r}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth="5"
-            strokeLinecap="round"
-            strokeDasharray={`${filled} ${c}`}
-            transform="rotate(-90 26 26)"
-          />
-        )}
-        <text
-          x="26"
-          y="26"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={percentile !== null ? '#f8fafc' : '#64748b'}
-          fontSize="12"
-          fontWeight="700"
-        >
-          {percentile !== null ? Math.round(percentile) : '—'}
-        </text>
-      </svg>
-      <div className="text-[10px] leading-tight space-y-0.5">
-        {place !== undefined && total !== undefined ? (
-          <div className="font-semibold text-slate-200 tabular-nums">
-            #{place} / {total}
-          </div>
-        ) : (
-          <div className="text-slate-500">Unranked</div>
-        )}
-        {delta7d !== null && delta7d !== 0 && (
-          <div className={delta7d > 0 ? 'text-emerald-300' : 'text-red-300'}>
-            {delta7d > 0 ? `▲ ${delta7d}` : `▼ ${Math.abs(delta7d)}`} (7d)
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function RaceOutcomesCard({
-  raceBreakdown,
-  rankingsSummary,
-}: {
-  raceBreakdown: RaceBreakdown;
-  rankingsSummary: RankingsSummary;
-}) {
+function RaceOutcomesCard({ raceBreakdown }: { raceBreakdown: RaceBreakdown }) {
   const radius = 50;
   const circumference = 2 * Math.PI * radius;
 
@@ -1056,49 +978,22 @@ function RaceOutcomesCard({
           </div>
         )}
       </div>
-
-      {rankingsSummary.hasData && (
-        <div className="border-t border-slate-800 pt-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-              Discipline Rankings
-            </h4>
-            {rankingsSummary.gcOverallPlace && (
-              <span className="rounded-full bg-slate-900 border border-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200 tabular-nums">
-                Overall #{rankingsSummary.gcOverallPlace.rank.toLocaleString()} /{' '}
-                {rankingsSummary.gcOverallPlace.total.toLocaleString()}
-              </span>
-            )}
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {rankingsSummary.disciplines.map((d) => (
-              <DisciplineGauge
-                key={d.id}
-                label={d.label}
-                percentile={d.percentile}
-                delta7d={d.delta7d}
-                place={d.place}
-                total={d.total}
-                tier={d.tier}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
 export default function ZwiftRacingProfileSection({
   profileId,
+  isOwnProfile = false,
   zrState,
 }: {
   profileId: number;
+  isOwnProfile?: boolean;
   zrState: AsyncState<ZwiftRacingRiderResponse>;
 }) {
   const [nowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [scaleMode, setScaleMode] = useState<VeloScaleMode>('velo2');
-  const [zrTab, setZrTab] = useState<'velo' | 'phenotype' | 'factors'>('velo');
+  const [zrTab, setZrTab] = useState<'velo' | 'rankings' | 'phenotype' | 'factors'>('velo');
   const [selectedPointKey, setSelectedPointKey] = useState<string | null>(null);
   const [selectedAxisId, setSelectedAxisId] = useState<PhenotypeAxis['id'] | null>(null);
 
@@ -1135,11 +1030,6 @@ export default function ZwiftRacingProfileSection({
   );
 
   const raceBreakdown = useMemo(() => buildRaceBreakdown(rider), [rider]);
-
-  const rankingsSummary = useMemo(
-    () => buildRankingsSummary(overview, rider?.male),
-    [overview, rider?.male],
-  );
 
   const powerModelMetrics = useMemo(() => extractPowerModelMetrics(rider), [rider]);
 
@@ -1277,14 +1167,18 @@ export default function ZwiftRacingProfileSection({
       <div
         role="tablist"
         aria-label="ZwiftRacing sections"
-        className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-950/75 border border-slate-800 p-1"
+        className={`grid grid-cols-2 ${
+          factorBreakdown.hasData || powerModelMetrics.length > 0
+            ? 'sm:grid-cols-4'
+            : 'sm:grid-cols-3'
+        } gap-1.5 rounded-xl bg-slate-950/75 border border-slate-800 p-1`}
       >
         <button
           type="button"
           role="tab"
           aria-selected={zrTab === 'velo'}
           onClick={() => setZrTab('velo')}
-          className={`flex-1 rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
+          className={`rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
             zrTab === 'velo'
               ? 'bg-accent text-accent-foreground'
               : 'text-slate-400 hover:text-slate-100'
@@ -1295,15 +1189,37 @@ export default function ZwiftRacingProfileSection({
         <button
           type="button"
           role="tab"
+          aria-selected={zrTab === 'rankings'}
+          onClick={() => setZrTab('rankings')}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
+            zrTab === 'rankings'
+              ? 'bg-accent text-accent-foreground'
+              : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <span>Rankings</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide leading-none ${
+              zrTab === 'rankings'
+                ? 'bg-black/20 text-current'
+                : 'bg-accent/15 border border-accent/35 text-accent-text'
+            }`}
+          >
+            Beta
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={zrTab === 'phenotype'}
           onClick={() => setZrTab('phenotype')}
-          className={`flex-1 rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
+          className={`rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
             zrTab === 'phenotype'
               ? 'bg-accent text-accent-foreground'
               : 'text-slate-400 hover:text-slate-100'
           }`}
         >
-          Phenotype &amp; Rankings
+          Phenotype &amp; Outcomes
         </button>
         {(factorBreakdown.hasData || powerModelMetrics.length > 0) && (
           <button
@@ -1311,7 +1227,7 @@ export default function ZwiftRacingProfileSection({
             role="tab"
             aria-selected={zrTab === 'factors'}
             onClick={() => setZrTab('factors')}
-            className={`flex-1 rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
+            className={`rounded-lg py-1.5 px-2.5 text-xs font-bold transition-colors ${
               zrTab === 'factors'
                 ? 'bg-accent text-accent-foreground'
                 : 'text-slate-400 hover:text-slate-100'
@@ -1468,7 +1384,17 @@ export default function ZwiftRacingProfileSection({
       </div>
       )}
 
-      {/* Group 2: Phenotype Radar & 90-Day Race Outcomes */}
+      {/* Group 2: Rankings (Beta) */}
+      {zrTab === 'rankings' && (
+        <ZwiftRacingRankingsSection
+          profileId={profileId}
+          isOwnProfile={isOwnProfile}
+          rider={rider}
+          overview={overview}
+        />
+      )}
+
+      {/* Group 3: Phenotype Radar & 90-Day Race Outcomes */}
       {zrTab === 'phenotype' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <PhenotypeRadarCard
@@ -1476,7 +1402,7 @@ export default function ZwiftRacingProfileSection({
             selectedAxisId={selectedAxisId}
             onSelectAxisId={setSelectedAxisId}
           />
-          <RaceOutcomesCard raceBreakdown={raceBreakdown} rankingsSummary={rankingsSummary} />
+          <RaceOutcomesCard raceBreakdown={raceBreakdown} />
         </div>
       )}
 

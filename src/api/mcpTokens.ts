@@ -90,28 +90,24 @@ export async function revokeAllMcpTokens(accessToken: string): Promise<number> {
   return typeof data.revokedCount === 'number' ? data.revokedCount : 0;
 }
 
-export function buildGeminiCliSettingsJson(opts: {
-  endpointUrl: string;
-  token: string;
-}): string {
+export function buildAntigravityCliCommand(opts: { endpointUrl: string; token: string }): string {
+  return `agy mcp add --header "Authorization: Bearer ${opts.token}" zwift-victims ${opts.endpointUrl}`;
+}
+
+/** Antigravity (CLI / App / IDE) `~/.gemini/config/mcp_config.json` entry. */
+export function buildAntigravityConfigJson(opts: { endpointUrl: string; token: string }): string {
   return JSON.stringify(
     {
       mcpServers: {
         'zwift-victims': {
-          httpUrl: opts.endpointUrl,
-          headers: {
-            Authorization: `Bearer ${opts.token}`,
-          },
+          serverUrl: opts.endpointUrl,
+          headers: { Authorization: `Bearer ${opts.token}` },
         },
       },
     },
     null,
     2,
   );
-}
-
-export function buildGeminiCliCommand(opts: { endpointUrl: string; token: string }): string {
-  return `gemini mcp add --transport http --header "Authorization: Bearer ${opts.token}" zwift-victims ${opts.endpointUrl}`;
 }
 
 export function buildClaudeCodeCommand(opts: { endpointUrl: string; token: string }): string {

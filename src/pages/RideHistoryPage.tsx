@@ -5,7 +5,8 @@ import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
 import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import LazyActivityExportModal from '../components/LazyActivityExportModal';
-import { AppHeader, RiderContextBanner } from '../components/AppShell';
+import { AppHeader } from '../components/AppShell';
+import InfoTooltip from '../components/InfoTooltip';
 import {
   ActivityTypeBadge,
   MetricGrid,
@@ -23,8 +24,8 @@ import {
   ordinal,
   summarize,
   zpVal,
-} from '../lib/raceHistory';
-import type { ActivityType, AsyncState, MergedRace } from '../lib/raceHistory';
+} from '../lib/rideHistory';
+import type { ActivityType, AsyncState, MergedRace } from '../lib/rideHistory';
 import { formatDistance, formatDurationMs, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 import {
@@ -32,7 +33,7 @@ import {
   formatRiderName,
   useRiderProfile,
 } from '../lib/useRiderProfile';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 
 type ActivityTypeFilter = 'all' | ActivityType;
 
@@ -469,7 +470,7 @@ function MergedTab({
     activitiesState.status === 'loading';
 
   if (allSourcesLoading) {
-    return <p className="text-sm text-slate-400">Loading activity history…</p>;
+    return <p className="text-sm text-slate-400">Loading ride history…</p>;
   }
 
   if (
@@ -762,7 +763,7 @@ function MergedTab({
   );
 }
 
-function RiderRaceHistoryView({
+function RiderRideHistoryView({
   profile,
   isOwnProfile,
 }: {
@@ -780,7 +781,7 @@ function RiderRaceHistoryView({
     hasMoreActivities,
     loadingMoreActivities,
     loadMoreActivities,
-  } = useRiderRaceHistory(profile.id, {
+  } = useRiderRideHistory(profile.id, {
     includeActivities: true,
   });
 
@@ -804,6 +805,7 @@ function RiderRaceHistoryView({
     <main className="min-h-dvh max-w-5xl mx-auto p-4 sm:p-8 pb-24 md:pb-12 space-y-6">
       <AppHeader
         isOwnProfile={isOwnProfile}
+        inspectedProfile={isOwnProfile ? undefined : profile}
         targetRiderId={profile.id}
         units={units}
         onUnitsChange={setUnits}
@@ -811,18 +813,16 @@ function RiderRaceHistoryView({
         activeTab="history"
       />
 
-      <RiderContextBanner profile={profile} isOwnProfile={isOwnProfile} />
-
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg sm:text-xl font-extrabold text-slate-100">
-              {isOwnProfile ? 'Activity & Race History' : `${riderName} · Activity & Race History`}
+              {isOwnProfile ? 'Ride History' : `${riderName} · Ride History`}
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              All Zwift activities merged across ZwiftPower, ZwiftRacing.app, and Zwift Core. Filter
-              by activity type or search, and click any event to inspect full standings and details.
-            </p>
+            <InfoTooltip
+              label="About Activity & Race History"
+              text="All Zwift activities merged across ZwiftPower, ZwiftRacing.app, and Zwift Core. Filter by activity type or search, and click any event to inspect full standings and details."
+            />
           </div>
           <Link
             to={isOwnProfile ? '/' : `/riders/${profile.id}`}
@@ -851,7 +851,7 @@ function RiderRaceHistoryView({
   );
 }
 
-export default function RaceHistoryPage() {
+export default function RideHistoryPage() {
   const resolution = useRiderProfile();
 
   if (resolution.status === 'loading') {
@@ -901,7 +901,7 @@ export default function RaceHistoryPage() {
   }
 
   return (
-    <RiderRaceHistoryView
+    <RiderRideHistoryView
       key={resolution.profile.id}
       profile={resolution.profile}
       isOwnProfile={resolution.isOwnProfile}

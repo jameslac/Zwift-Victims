@@ -78,15 +78,21 @@ Zwift-Victims/
 │   ├── index.ts              # Cloudflare Worker handling /api/* & /mcp routes + SPA static asset fallback
 │   ├── mcp.ts                # Stateless Streamable HTTP JSON-RPC 2.0 transport (/mcp)
 │   ├── mcpAuth.ts            # Split-key AES-256-GCM MCP token vault (MCP_TOKENS KV) & /api/mcp/tokens CRUD
-│   ├── mcpTools.ts           # 6 read-only MCP tools with rider-ownership enforcement
+│   ├── mcpTools.ts           # 7 read-only MCP tools with rider-ownership enforcement
 │   ├── zwiftUpstream.ts      # Shared Zwift Core / ZwiftPower / ZwiftRacing / S3 FIT fetchers
 │   └── seroval.ts            # Safe recursive-descent parser for ZwiftRacing SSR payloads
 ├── src/                      # Frontend PWA source code
 │   ├── api/                  # Modular API clients (Zwift Core, ZP, ZR, MCP token management)
 │   ├── auth/                 # AuthContext (session tokens & Zwift authentication state)
+<<<<<<< HEAD
 │   ├── components/           # Shared UI shell (AppShell), Connect AI/MCP modal & feature sections
 │   ├── lib/                  # Domain logic, shared telemetryCore.ts, hooks, and contexts
 │   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RaceHistoryPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage)
+=======
+│   ├── components/           # Shared UI shell (AppShell) & feature sections
+│   ├── lib/                  # Domain logic, hooks, and theme/layout/favorites contexts
+│   ├── pages/                # Route views (HomePage [wrapper for "/" & "/riders/:riderId" → ProfilePage], ProfilePage, RideHistoryPage, EventsCalendarPage, VictimsPage, RaceDetailPage, ActivityDetailPage, LoginPage)
+>>>>>>> origin/main
 │   ├── App.tsx               # React Router route definitions & global providers
 │   └── main.tsx
 ├── wrangler.jsonc            # Unified Cloudflare Worker + Static Assets configuration
@@ -111,15 +117,15 @@ ZwiftPower's native head-to-head and win-loss statistics often fail to count rac
    - **Team Events (e.g., ZRL / WTRL Team Time Trials or Points Races where friends ride as teammates):** Can be excluded automatically via event title/type tags (e.g. matching `ZRL`, `WTRL`, `TTT`) or toggled off via a manual "Exclude Race / Team Event" list.
    - **Category / Subgroup Options:** Support toggling whether comparisons apply only when racing in the **same category/subgroup** or across **overall event time**.
 
-### Feature 2: Activity & Race History (At-a-Glance) vs. Event Detail (Click-In)
+### Feature 2: Ride History (At-a-Glance) vs. Event Detail (Click-In)
 
-1. **Provider Roles for Activity & Race History:**
+1. **Provider Roles for Ride History:**
    - **ZwiftPower (`/cache3/profile/{id}_all.json`) — Primary Event Log:** Fast single fetch returning multi-year race and event history (`TYPE_RACE`, `TYPE_TT`, `TYPE_RIDE`, `TYPE_WORKOUT`) with power (`avg_power`, `np`), heart rate (`avg_hr`, `max_hr`), sprint/interval power (`w5`–`w1200`, `wkg5`–`wkg1200`), team (`tname`), `upg`, and penalties. *Caveat:* Drops private/non-ZwiftPower riders from standings, inflating category placings (`position_in_cat`) and sometimes reporting false podiums.
    - **ZwiftRacing.app (`zwiftracing.app/riders/{id}` SSR) — Standings & Rating Enrichment:** Preserves private riders in `place.positionInCategory` and `place.penTotal`, and adds course metadata (`routeName`, `elevation`, `subType`), vELO metrics (`before`, `after`, `expectedPosition`, `eventRating` SOF, 6-factor breakdown), and finish status (`didNotFinish`, `disqualified`). *Caveat:* Public history covers roughly the past ~90 days. (Rider-level ZR profile attributes such as overall vELO and phenotype belong to a separate Rider Profile ticket.)
    - **Zwift Core (`/api/profiles/{id}/activities`, `/api/activities/{id_str}`, `/api/public/events/{id}`, `/api/race-results/entries`) — Full Activity Feed & Click-In Event Detail:** Paginated `/api/profiles/{id}/activities` fetches (`start`/`limit` pages of 50, initially 100 activities with on-demand older paging) resolve 64-bit `id_str` links on ZwiftPower/ZwiftRacing events and surface standalone solo activities (free rides, workouts, pacer/group rides, runs) via `mergeActivities`, while `mergeRaces` keeps Head-to-Head (`ZwiftVictimsSection`) and `summarize()` strictly scoped to races. On the Race Detail view (`/riders/:riderId/races/:eventId` & `/races/:eventId`), Zwift Core supplies full activity details, `.fit` references (`fitFileBucket`/`fitFileKey`), screenshots (`primaryImageUrl`), calories, and **unfiltered finisher lists (`/api/race-results/entries?event_subgroup_id=...`) so races older than ZwiftRacing's ~90-day window still resolve true placings**.
 
 2. **Attribute Tiers:**
-   - **Tier 1 — At-a-Glance Activity & Race History Card + Quick Filter Bar:**
+   - **Tier 1 — At-a-Glance Ride History Card + Quick Filter Bar:**
      - *Quick Filtering:* Type pills (`All` default, `Races`, `Group Rides`, `Workouts`, `Free Rides`) with counts and instant keyword search across title, route, category, team, event ID, and activity ID.
      - *Activity Classification & Placing Integrity:* Type pill (`Race`, `Time Trial`, `TTT`, `Group Ride`, `Workout`, `Free Ride`, `Run`), top-right Placing Badge (`truePlace / fieldSize` from ZwiftRacing when available; muted `zpPlace (ZP*)` fallback when unscored or >90 days old; `DNF`/`DQ`/penalty states), hidden-rider inflation callout (`ZP shows X — N better than reality`), and >90-day disclaimer.
      - *Identity & Subtitle:* `event_title` / `event.title` / `activity.name`, date (`event_date` / `event.time` / `activity.startDate`), `Cat {category}` (`subgroupId`), `subType`, `routeName` / world (`formatZwiftWorld`), `tname` (`Team`), `eventId` / `activityId`, `UPG`.
@@ -136,12 +142,21 @@ ZwiftPower's native head-to-head and win-loss statistics often fail to count rac
      - *Ratings & Performance Impact (`RaceRatingsSection`):* Before → After movement cards for ZwiftRacing vELO, Zwift Racing Score (ZRS, with explicit ranked-event delta/no-delta messaging), ZwiftPower Race Ranking (with lower-is-better green/red direction), and vELO Legacy (v1), plus humanized terrain/skill factor adjustments (`factors.*`), click-to-toggle `Overall ⇄ Route` Expected vs. Actual finish (shared with standings `Est. #`, defaulting to `Overall`, with seed/range details in tooltip), true pen-averaged **Strength of Field (SOF)** with `Stronger` / `Average` / `Weaker` comparison badge, Intensity, and 1-decimal rounded ZwiftRacing leaderboard points (`value`, `gc`, `sprint`, `climb`, `tt`) / ZwiftPower league points.
 
 ### Feature 3: Activity Telemetry Export for Gemini / Claude
+<<<<<<< HEAD
 - **Multi-Activity Selection (`RaceHistoryPage`) & Single-Activity Export (`ActivityDetailPage`, `RaceDetailPage`):** Users can toggle **Select & Export** on the Activity & Race History feed to select multiple activities with a Zwift Core `activityId` (or launch export directly from any Activity Detail or matched Race Detail hero) via the shared [ActivityExportModal](../src/components/ActivityExportModal.tsx).
 - **Telemetry Relay & Fallback (`worker/index.ts` → `src/lib/fitTelemetry.ts` & `src/lib/telemetryCore.ts`):** The Worker resolves authoritative `fitFileBucket`/`fitFileKey` or `fitnessData.fullDataUrl` coordinates from Zwift Core without trusting client-supplied URLs and without leaking OIDC Bearer tokens to S3/CloudFront. Pure FIT decoding (`@garmin/fitsdk`), `fitnessData` parsing, and resampling live in shared [telemetryCore.ts](../src/lib/telemetryCore.ts) (used by both browser exports and the remote MCP Worker). The browser packages RFC-4180 CSVs, combined multi-activity CSVs, raw `.fit` files, `fflate`-compressed `.zip` archives, Web Share handoffs, and Markdown summaries.
 
 ### Feature 4: Remote MCP Server (`/mcp`)
-- **Stateless Streamable HTTP (`worker/mcp.ts`):** Exposes 6 read-only MCP tools (`get_activities`, `get_activity_detail`, `get_activity_stream`, `get_power_curve`, `get_race_results`, `get_intervals`) over `/mcp` so Gemini CLI, Claude Code, and Claude Desktop (`mcp-remote`) can query the signed-in rider's Zwift data on demand.
+- **Stateless Streamable HTTP (`worker/mcp.ts`):** Exposes 7 read-only MCP tools (`get_activities`, `get_activity_detail`, `get_activity_stream`, `get_power_curve`, `get_race_results`, `get_rankings`, `get_intervals`) over `/mcp` so any MCP client (Antigravity, Claude Code, Claude Desktop via `mcp-remote`, or URL-based connectors) can query the signed-in rider's Zwift data on demand.
 - **Per-User Split-Key KV Auth (`worker/mcpAuth.ts`):** Signed-in users mint and revoke personal tokens (`zv_mcp_<tokenId>.<secret>`) from the **Connect AI / MCP** modal (utility menu / drawer + own Profile overview). Zwift OIDC tokens are encrypted at rest in optional Cloudflare KV (`MCP_TOKENS`) using AES-256-GCM keyed by the client-held `secret`, so neither raw Zwift credentials nor unencrypted OIDC tokens are ever persisted in KV.
+=======
+- **Multi-Activity Selection (`RideHistoryPage`) & Single-Activity Export (`ActivityDetailPage`, `RaceDetailPage`):** Users can toggle **Select & Export** on the Ride History feed to select multiple activities with a Zwift Core `activityId` (or launch export directly from any Activity Detail or matched Race Detail hero) via the shared [ActivityExportModal](../src/components/ActivityExportModal.tsx).
+- **Telemetry Relay & Fallback (`worker/index.ts` → `src/lib/fitTelemetry.ts`):** The Worker resolves authoritative `fitFileBucket`/`fitFileKey` or `fitnessData.fullDataUrl` coordinates from Zwift Core without trusting client-supplied URLs and without leaking OIDC Bearer tokens to S3/CloudFront. The browser decodes `.fit` binaries via `@garmin/fitsdk` (automatically falling back to `fitnessData` JSON streams if S3 `.fit` retrieval fails) and produces clean RFC-4180 per-second (or 5s/10s averaged) CSVs, single combined multi-activity CSVs (`activity_id`-keyed), raw `.fit` files, `fflate`-compressed `.zip` archives with `activities_summary.csv`, Web Share handoffs, and `Copy AI Context` Markdown summaries.
+>>>>>>> origin/main
+
+### Feature 4: Zwift Event Calendar & Victim Signups
+- **Dedicated Event Calendar Page (`/events` → `EventsCalendarPage` + `EventCalendarCard`):** Added to the top-level 4-tab hybrid navigation (`Profile`, `History`, `Events`, `Victims` in [AppShell.tsx](../src/components/AppShell.tsx)). Merges ZwiftPower's 1/3/7-day event lists (`/cache3/lists/0_zwift_event_list_{1|3|7}.json`) with ZwiftRacing.app's `/events` SSR stream (live route names, elevation, race subTypes, and GPX terrain weights), offline route fallback ([src/lib/zwiftRoutes.ts](../src/lib/zwiftRoutes.ts)), and Zwift Core `/api/public/events/upcoming` fallback. Supports instant keyword search (including victim names), event type tabs, quick filter chips (`Victims Going`, `My Signups`, min riders, `Women Only`), advanced filters (World, Terrain, Category Pen, Distance/Format, Local Time of Day, Sort), lazy-loaded inline event details (`/api/public/events/{id}` + `{eventId}_signups.json`), and one-tap **Open in Companion** links (`https://www.zwift.com/events/view/{eventId}`).
+- **Victim Signups Integration (`VictimsPage`, `ZwiftVictimsSection`, `VictimSignupsPanel`, `useVictimSignups`):** Fetches upcoming signups across all favorited rivals (`/cache3/profile/{riderId}_signups.json`) and enriches up to 10 upcoming events with `{eventId}_signups.json` to resolve each rival's exact category pen. Displays each rival's upcoming signups directly inside their `VictimRow` card (with 1-tap `Join ↗` Companion links) and adds a dedicated **Upcoming Signups** sub-tab on `/victims` listing all rival signups chronologically.
 
 ---
 

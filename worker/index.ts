@@ -1,7 +1,13 @@
 import { handleMcpEndpoint } from './mcp';
 import { handleMcpTokensApi, sha256Hex } from './mcpAuth';
 import type { McpEnv } from './mcpAuth';
-import { extractZwiftRacingData, extractZwiftRacingEventData } from './seroval';
+import {
+  extractZwiftRacingData,
+  extractZwiftRacingEventData,
+  extractZwiftRacingRiderRankings,
+  extractZwiftRacingTierPopulation,
+  extractZwiftRacingUpcomingEvents,
+} from './seroval';
 import {
   ZWIFT_API_BASE,
   ZWIFT_AUTH_URL,
@@ -32,7 +38,7 @@ const ZWIFT_API_ALLOWLIST = [
   /^\/api\/profiles\/\d+(\/(followees|followers|activities(\/\d+)?))?$/,
   /^\/api\/activities\/\d+$/,
   /^\/api\/race-results\/entries$/,
-  /^\/api\/public\/events\/\d+$/,
+  /^\/api\/public\/events\/(upcoming|\d+)$/,
   /^\/api\/power-curve\/(power-profile|best-all-time|all-time|best)$/,
   /^\/api\/competition-metrics\/\d+$/,
 ];
@@ -45,8 +51,9 @@ const ALLOWED_CORE_QUERY_PARAMS: Record<string, RegExp> = {
 };
 
 const ZWIFTPOWER_ALLOWLIST = [
-  /^\/cache3\/profile\/\d+_all\.json$/,
-  /^\/cache3\/results\/\d+_(view|zwift)\.json$/,
+  /^\/cache3\/lists\/0_zwift_event_list_[137]\.json$/,
+  /^\/cache3\/profile\/\d+_(all|signups)\.json$/,
+  /^\/cache3\/results\/\d+_(view|zwift|signups)\.json$/,
 ];
 
 const verifiedTokens = new Map<string, number>();
@@ -258,15 +265,70 @@ async function handleZwiftPower(request: Request, path: string): Promise<Respons
   });
 }
 
-async function handleZwiftRacing(request: Request, path: string): Promise<Response> {
+async function handleZwiftRacing(
+  request: Request,
+  path: string,
+  searchParams: URLSearchParams,
+): Promise<Response> {
   if (request.method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405);
 
-  const riderMatch = path.match(/^\/riders\/(\d+)$/);
-  const eventMatch = riderMatch ? null : path.match(/^\/events\/(\d+)$/);
-  if (!riderMatch && !eventMatch) return jsonResponse({ error: 'not_allowed' }, 403);
+  const upcomingEventsMatch = path === '/events';
+  const refRanksMatch = path === '/reference/ranks';
+  const riderRankingsMatch =
+    upcomingEventsMatch || refRanksMatch ? null : path.match(/^\/riders\/(\d+)\/rankings$/);
+  const riderMatch =
+    upcomingEventsMatch || refRanksMatch || riderRankingsMatch
+      ? null
+      : path.match(/^\/riders\/(\d+)$/);
+  const eventMatch =
+    upcomingEventsMatch || refRanksMatch || riderRankingsMatch || riderMatch
+      ? null
+      : path.match(/^\/events\/(\d+)$/);
+  if (
+    !upcomingEventsMatch &&
+    !refRanksMatch &&
+    !riderRankingsMatch &&
+    !riderMatch &&
+    !eventMatch
+  ) {
+    return jsonResponse({ error: 'not_allowed' }, 403);
+  }
 
   const authError = await requireVerifiedZwiftAuth(request);
   if (authError) return authError;
+
+  if (upcomingEventsMatch) {
+    const htmlOrErr = await fetchZwiftRacingHtml('/events');
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const events = extractZwiftRacingUpcomingEvents(htmlOrErr);
+    return jsonResponse({ events }, 200);
+  }
+
+  if (refRanksMatch) {
+    const rawJersey = searchParams.get('jersey') ?? 'gc';
+    if (!/^(gc|sprint|climb|tt)$/.test(rawJersey)) {
+      return jsonResponse({ error: 'invalid_jersey' }, 400);
+    }
+    const upstreamPath =
+      rawJersey === 'gc' ? '/reference/ranks' : `/reference/ranks?jersey=${rawJersey}`;
+    const htmlOrErr = await fetchZwiftRacingHtml(upstreamPath);
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const data = extractZwiftRacingTierPopulation(htmlOrErr);
+    if (!data) {
+      return jsonResponse({ error: 'zwiftracing_ranks_not_found' }, 404);
+    }
+    return jsonResponse(data, 200);
+  }
+
+  if (riderRankingsMatch) {
+    const htmlOrErr = await fetchZwiftRacingHtml(`/riders/${riderRankingsMatch[1]}/rankings`);
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const data = extractZwiftRacingRiderRankings(htmlOrErr);
+    if (!data.rankings && !data.rider) {
+      return jsonResponse({ error: 'zwiftracing_rankings_not_found' }, 404);
+    }
+    return jsonResponse(data, 200);
+  }
 
   if (riderMatch) {
     const htmlOrErr = await fetchZwiftRacingHtml(`/riders/${riderMatch[1]}`);
@@ -438,7 +500,11 @@ export default {
     }
 
     if (url.pathname.startsWith('/api/zwiftracing/')) {
-      return handleZwiftRacing(request, url.pathname.slice('/api/zwiftracing'.length));
+      return handleZwiftRacing(
+        request,
+        url.pathname.slice('/api/zwiftracing'.length),
+        url.searchParams,
+      );
     }
 
     if (url.pathname.startsWith('/api/')) return jsonResponse({ error: 'not_found' }, 404);

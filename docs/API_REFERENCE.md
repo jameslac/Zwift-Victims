@@ -13,12 +13,14 @@ This document serves as our **central reference guide** so that whenever we pick
 | **User Login & Token Refresh** | **1. Zwift Core OAuth** | — | Returns standard OIDC JWT (`access_token` + `refresh_token`) used across Zwift services. |
 | **User Profile, Avatar, Weight, Height, FTP, Following/Friends List** | **1. Zwift Core API** | **3. ZwiftRacing.app** | Real-time official profile and social graph (`followers` / `followees`); ZwiftRacing adds vELO, CP/AWC, Compound Score, and phenotype. |
 | **Power Curve & Personal Bests (5s – 60m), zFTP, zMAP, VO2max** | **1. Zwift Core API** | **2. ZwiftPower API** | Zwift Core `/api/power-curve/power-profile` supplies personal all-time (`cpBestEfforts`) & rolling 90-day (`relevantCpEfforts`) bests across all rides plus `zftp`, `zmap`, and `vo2max`; ZwiftPower supplies all-time race-only splits (`5s`–`20m`) + sustained full-race averages up to `60m`. |
-| **Consolidated Activity & Race History List (At-a-Glance)** | **2. ZwiftPower API** + **1. Zwift Core API** | **3. ZwiftRacing.app** | ZwiftPower provides multi-year race/TT/group-ride/workout events with clean race power & HR splits; Zwift Core `/api/profiles/{riderId}/activities` adds free rides, solo workouts, runs, and 64-bit `id_str` links; ZwiftRacing enriches ~90 days of races with true placings, course metadata, and vELO. |
+| **Consolidated Ride History List (At-a-Glance)** | **2. ZwiftPower API** + **1. Zwift Core API** | **3. ZwiftRacing.app** | ZwiftPower provides multi-year race/TT/group-ride/workout events with clean race power & HR splits; Zwift Core `/api/profiles/{riderId}/activities` adds free rides, solo workouts, runs, and 64-bit `id_str` links; ZwiftRacing enriches ~90 days of races with true placings, course metadata, and vELO. |
 | **Official Unfiltered Event Results & >90-Day Fallback** | **1. Zwift Core API** | **2. ZwiftPower** | Zwift Core `/api/race-results/entries` has EVERY finisher regardless of event age or ZwiftPower opt-in + equipped bike/wheel IDs. |
 | **Filtered Race Results, DQs, ZP Categories, 15s/1m/5m/20m W/kg Splits** | **2. ZwiftPower API** | **1. Zwift Core API** | ZwiftPower applies category enforcement/DQ tags (`UPG`, `WKG`, `HR`) and pre-calculates critical power intervals per race. |
 | **Equipment Used in a Race (Bike Frame & Wheels)** | **1. Zwift Core API** | **4. Static Game Data** | Zwift Core subgroup results & activity payloads include numeric `frameId` and `wheelId`; Static Game Data maps those IDs to actual bike/wheel names & aero/weight stats. |
 | **Activity Telemetry (Second-by-Second Power, HR, Cadence, Altitude, `.fit` file)** | **1. Zwift Core API** | — | Provides S3 bucket/key (`fitFileBucket` / `fitFileKey`) to raw `.fit` files and full activity snapshots. |
 | **Rider Skill Rating (vELO), Phenotype (Sprinter/Climber), Race Difficulty** | **3. ZwiftRacing.app** | — | Best source for compound rider ratings (`vELO`), phenotype classification, Strength of Field (`eventRating`), and expected finishing rank. |
+| **Upcoming Zwift Event Calendar (Search, Filters, Signups)** | **2. ZwiftPower API** | **3. ZwiftRacing.app** + **1. Zwift Core API** | ZwiftPower `0_zwift_event_list_{1\|3\|7}.json` covers 1/3/7 days across all event types with live pen signup counts; ZwiftRacing `/events` adds live route names, exact elevation, subTypes, and GPX terrain factors; Zwift Core `/api/public/events/upcoming` provides a fallback and `/api/public/events/{eventId}` populates per-pen ranges & full descriptions on demand. |
+| **Upcoming Rider Signups (Victims / Friends)** | **2. ZwiftPower API** | — | `/cache3/profile/{riderId}_signups.json` lists upcoming registered events per ZwiftPower-opted-in rider, and `/cache3/results/{eventId}_signups.json` resolves exact category pen (`label` 1–5) and entrant rosters. |
 
 ---
 
@@ -42,10 +44,17 @@ All browser calls hit same-origin `/api/*` endpoints exposed by [worker/index.ts
 | `GET /api/zwift/activities/{activityIdStr}/fit` | `riderId` (optional) | `us-or-rly101.zwift.com` → Zwift S3 bucket | `fetchActivityFitFile` (`zwiftCore.ts`) | Resolves authoritative `fitFileBucket`/`fitFileKey` server-side (with `/api/profiles/{riderId}/activities/{id}` fallback), downloads `.fit` from allowlisted Zwift S3 hosts without forwarding `Authorization` to S3, and verifies the `.FIT` signature. |
 | `GET /api/zwift/activities/{activityIdStr}/fitness-data` | `riderId` (optional) | `us-or-rly101.zwift.com` → `fitnessData.fullDataUrl` | `fetchActivityFitnessData` (`zwiftCore.ts`) | Resolves `fitnessData.fullDataUrl` (or `smallDataUrl`) server-side on allowlisted `zwift.com` / `amazonaws.com` / `cloudfront.net` hosts (forwarding `Authorization` only to `*.zwift.com`) as a telemetry JSON fallback. |
 | `GET /api/zwift/api/race-results/entries` | `event_subgroup_id` | `us-or-rly101.zwift.com` | `fetchRaceResults` (`zwiftCore.ts`) | Unfiltered finisher entries for a category subgroup. |
+| `GET /api/zwift/api/public/events/upcoming` | `start`, `limit` | `us-or-rly101.zwift.com` | `fetchUpcomingPublicEvents` (`zwiftCore.ts`) | Upcoming public events fallback (upstream returns HTTP 400 when `limit > 200`; paginated via `start=0,200,400`). |
 | `GET /api/zwift/api/public/events/{eventId}` | — | `us-or-rly101.zwift.com` | `fetchPublicEvent` (`zwiftCore.ts`) | Event details and `eventSubgroups` mapping. |
+| `GET /api/zwiftpower/cache3/lists/0_zwift_event_list_{1\|3\|7}.json` | — | `zwiftpower.com` | `fetchZwiftPowerEventList` (`zwiftPower.ts`) | Requires verified `Authorization: Bearer <token>`. 1/3/7-day upcoming Zwift event calendar (`km` field is in **meters**). |
 | `GET /api/zwiftpower/cache3/profile/{riderId}_all.json` | — | `zwiftpower.com` | `fetchZwiftPowerRaces` (`zwiftPower.ts`) | Requires verified `Authorization: Bearer <token>`. Full rider race history; Worker seeds CloudFront cookies and retries once on `403`. |
+| `GET /api/zwiftpower/cache3/profile/{riderId}_signups.json` | — | `zwiftpower.com` | `fetchZwiftPowerRiderSignups` (`zwiftPower.ts`) | Requires verified `Authorization: Bearer <token>`. Rider's upcoming signed-up events on ZwiftPower (empty `[]` if not opted in or no signups). |
 | `GET /api/zwiftpower/cache3/results/{eventId}_(view\|zwift).json` | — | `zwiftpower.com` | `fetchZwiftPowerEventResults` (`zwiftPower.ts`) | Requires verified `Authorization: Bearer <token>`. Filtered (`_view`) or unfiltered (`_zwift`) event results on ZwiftPower. |
+| `GET /api/zwiftpower/cache3/results/{eventId}_signups.json` | — | `zwiftpower.com` | `fetchZwiftPowerEventSignups` (`zwiftPower.ts`) | Requires verified `Authorization: Bearer <token>`. Pre-race registered entrants for `{eventId}` including pen `label` (`1`–`5`) and team. |
+| `GET /api/zwiftracing/events` | — | `zwiftracing.app/events` | `fetchZwiftRacingUpcomingEvents` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`extractZwiftRacingUpcomingEvents`) and returns `{ events }`. |
 | `GET /api/zwiftracing/riders/{riderId}` | — | `zwiftracing.app/riders/{riderId}` | `fetchZwiftRacingRider` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`self.$R`) and returns `{ rider, overview }`. |
+| `GET /api/zwiftracing/riders/{riderId}/rankings` | — | `zwiftracing.app/riders/{riderId}/rankings` | `fetchZwiftRacingRiderRankings` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`extractZwiftRacingRiderRankings`) and returns `{ rider, rankings }` with 90-day `scoring[]` timeline and `competitions.{gc\|sprint\|climb\|tt}` places & points breakdowns. |
+| `GET /api/zwiftracing/reference/ranks` | `jersey` (`gc\|sprint\|climb\|tt`) | `zwiftracing.app/reference/ranks` | `fetchZwiftRacingTierPopulation` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`extractZwiftRacingTierPopulation`) and returns `{ jersey, cutoffsVersion, activeRacers, suppressed, ranks }`. |
 | `GET /api/zwiftracing/events/{eventId}` | — | `zwiftracing.app/events/{eventId}` | `fetchZwiftRacingEvent` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) and returns event metadata, ZRS pen ranges, and per-pen `riders[]` (with Mongoose `$__` internals stripped). |
 | `POST /mcp` (plus `OPTIONS`/`DELETE`) | — | Local Worker MCP Handler ([worker/mcp.ts](../worker/mcp.ts)) | — | Stateless Streamable HTTP JSON-RPC 2.0 MCP endpoint. Authenticated via per-user `Authorization: Bearer zv_mcp_<tokenId>.<secret>` stored encrypted in `MCP_TOKENS` KV. Read-only tools only. |
 | `GET /api/mcp/tokens` | — | Local Worker KV (`MCP_TOKENS`) | `fetchMcpTokens` (`mcpTokens.ts`) | Same-origin + verified Zwift Bearer required. Lists active MCP tokens for the signed-in rider (`configured: false` if `MCP_TOKENS` KV is not yet bound). |
@@ -70,16 +79,19 @@ The Worker exposes a stateless, read-only **Model Context Protocol (MCP)** endpo
   ```
   Then bind `MCP_TOKENS` in `wrangler.jsonc` (with both `id` and `preview_id`) or via Cloudflare Dashboard Worker Settings → Bindings. Optional secret `MCP_TOKEN_PEPPER` adds server-side key peppering.
 
-### Client Compatibility Matrix
-| Client | Transport / Setup | Status | Notes |
-| :--- | :--- | :--- | :--- |
-| **Gemini CLI** | Native `httpUrl` + `headers` (`gemini mcp add --transport http`) | **Supported** | Direct Streamable HTTP with `Authorization: Bearer` header. |
-| **Claude Code** | Native `http` (`claude mcp add --transport http` / `.mcp.json`) | **Supported** | Direct Streamable HTTP with `Authorization: Bearer` header. |
-| **Claude Desktop** | `npx -y mcp-remote <url> --header Authorization:${AUTH_HEADER}` | **Supported** | Bridged via `mcp-remote` with token stored in `env.AUTH_HEADER`. |
-| **claude.ai / gemini.google.com** | Web Custom Connectors | **Future OAuth 2.1** | Web apps expect OAuth 2.1 + DCR/PKCE. Use **Select & Export** on Race History for web chat attachments. |
+### Connecting Clients (Verified vs. Unverified)
+Every client needs the same two things: the endpoint URL (`https://<your-worker>/mcp`, Streamable HTTP) and an `Authorization: Bearer zv_mcp_...` header. The UI shows these first; client-specific snippets are only given where the format is documented.
+
+| Client | How to connect | Status |
+| :--- | :--- | :--- |
+| **Antigravity CLI / App / IDE** | `agy mcp add --header "Authorization: Bearer <token>" zwift-victims <url>` or `~/.gemini/config/mcp_config.json` with `serverUrl` + `headers` (`httpUrl` is NOT supported; Streamable HTTP only). | Documented (antigravity.google/docs/mcp) |
+| **Claude Code** | `claude mcp add --transport http zwift-victims <url> --header "Authorization: Bearer <token>"` | Documented |
+| **Claude Desktop (JSON config)** | JSON config is stdio-only, so bridge with `npx -y mcp-remote <url> --header Authorization:${AUTH_HEADER}` (token in `env`). | Documented bridge |
+| **claude.ai / Gemini web (custom connectors)** | Add connector by URL. Works only if the UI allows a custom `Authorization` header; otherwise it needs OAuth 2.1 (not built). | **Unverified** - test and report back |
+| **Gemini CLI** | Uses `httpUrl` + `headers`; project direction is toward Antigravity CLI, so no snippet is shipped. | Not targeted |
 
 ### Read-Only MCP Tools (`worker/mcpTools.ts`)
-All 6 tools declare `annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }` and enforce `riderId` ownership on private activity endpoints.
+All 7 tools declare `annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }` and enforce `riderId` ownership on private activity endpoints.
 
 | Tool | Parameters | Defaults & Caps | Data Sources |
 | :--- | :--- | :--- | :--- |
@@ -88,6 +100,7 @@ All 6 tools declare `annotations: { readOnlyHint: true, destructiveHint: false, 
 | `get_activity_stream` | `activityId` (required), `resample?`, `fields?`, `startSec?`, `endSec?`, `maxRows?`, `format?` (`csv` \| `json`) | `resample: 5`s (`1–60`), `maxRows: 720` (hard cap `2000`), `12 MB` FIT cap | Worker FIT decode (`@garmin/fitsdk`) with `fitnessData` JSON fallback (`telemetryCore.ts`) |
 | `get_power_curve` | `range?` (`all`, `all_time`, `90d`, `race_best`) | `range: "all"` | Zwift Core `/api/power-curve/power-profile` + ZP + ZR (`buildPowerBests`) |
 | `get_race_results` | `eventId` (required), `category?`, `limit?`, `offset?` | Auto-selects user's pen; `limit: 50` (max `100`) | Zwift Core `/api/race-results/entries` + `/api/public/events/{id}` + ZR + ZP (`mergePenStandings`) |
+| `get_rankings` | `jersey?` (`all`, `gc`, `sprint`, `climb`, `tt`), `includeBreakdown?` | `jersey: "all"`, top 10 counted races per jersey when breakdown requested | ZwiftRacing.app `/riders/{id}/rankings` SSR (`extractZwiftRacingRiderRankings`) |
 | `get_intervals` | `activityId` (required), `mode?` (`auto`, `laps`, `efforts`), `minEffortSec?` | `mode: "auto"`, `minEffortSec: 30`, top 30 detected intervals | FIT `lapMesgs` + 10s rolling power effort detection (`telemetryCore.ts`) |
 
 ### Cloudflare Worker Limits & Stream Guardrails
@@ -129,6 +142,7 @@ The official backend used by the **Zwift Game Client** and **Zwift Companion App
 | `/api/profiles/{riderId}/followers` | `GET` | List of riders following `{riderId}`. |
 | `/api/profiles/{riderId}/activities?start=0&limit=20` | `GET` | `id_str`, `id`, `profileId`, `worldId`, `name`, `description`, `sport`, `startDate`, `endDate`, `duration`, `movingTimeInMs`, `distanceInMeters`, `totalElevation`, `avgWatts`, `calories`, `primaryImageUrl`, `fitFileBucket`, `fitFileKey`, `activityRideOnCount`, `activityCommentCount`, `privacy`, `utcOffsetMinutes`, nested `profile` snapshot. **Caveat:** `avgWatts` covers the entire recorded activity (including warm-up/cooldown) rather than race-only effort, and no race placing or category is returned here. |
 | `/api/activities/{id_str}?fetchSnapshots=true&fetchEvent=true` | `GET` | Detailed single activity: `maxWatts`, `avgHeartRate`, `maxHeartRate`, `avgCadenceInRotationsPerMinute`, `maxCadenceInRotationsPerMinute`, `avgSpeedInMetersPerSecond`, `fitnessData` (`fullDataUrl`, `smallDataUrl`), `eventInfo` (`id`, `eventSubGroupId`, `name`, `laps`, `subgroupTotalEntrantCount`, `eventSubgroups`), `subgroupResults` (`topResults`, `nearPlayerResults`). |
+| `/api/public/events/upcoming?start=0&limit=200` | `GET` | Paginated upcoming public events (`ZwiftPublicEvent[]`). **Caveat:** Upstream enforces `limit <= 200` (returning `400` if higher) and caps pagination around ~500 events (~24–48h ahead). |
 | `/api/public/events/{eventId}` | `GET` | Event details, route ID, distance/laps, rules, `categoryEnforcement`, `accessExpression` (ZRS expressions use `scoring.max30`), `rangeAccessLabel`, and `eventSubgroups` (`id` = `event_subgroup_id`, `subgroupLabel`, `label` 1–5, `rangeAccessLabel`, `fromPaceValue`, `toPaceValue`; note `totalEntrantCount` is often `0` on completed events). |
 | `/api/race-results/entries?event_subgroup_id={subgroupId}` | `GET` | **Unfiltered subgroup finishers** (crucial fallback for Race Detail & >90-day races outside ZwiftRacing's window): `rank`, `profileId`, `eventSubgroupId`, `profileData` (`firstName`, `lastName`, `gender`, `weightInGrams`, `heightInCentimeters`), `activityData` (`activityId`, `durationInMilliseconds`, `endDate`, `segmentDistanceInCentimeters`, `elevationInCentimeters`, `calories`), `sensorData` (`avgWatts`, `heartRateData`, `powerType`, `pairedSteeringDevice`), `flaggedCheating`, `flaggedSandbagging`, `scoreHistory` (`previousScore`/`newScore` when ZRS-ranked), `criticalP` (`criticalP15Seconds`, `1Minute`, `5Minutes`, `20Minutes`), plus equipped `frameId`/`wheelId`. |
 
@@ -150,8 +164,11 @@ ZwiftPower is a PHP-based platform backed by cached JSON files (`cache3/`) and d
 ### Key Endpoints (`https://zwiftpower.com`)
 | Endpoint | Method | What It Returns |
 | :--- | :--- | :--- |
+| `/cache3/lists/0_zwift_event_list_{1\|3\|7}.json` | `GET` | `{ data: ZwiftPowerEventListItem[] }` — Upcoming events across 1, 3, or 7 days (`zid`, `t`, `tm` unix sec, `km` **in meters**, `dur` sec, `laps`, `w` / `f_w`, `rt` numeric routeId, `f_r`, `f_t`, `rtype`, `cats`, `signups`, `stag`, `rid`, `f_ru` rule codes `R_1` No Drafting / `R_4` No Power-Ups / `R_7` & `R_8` Cat Enforced). |
 | `/cache3/profile/{riderId}_all.json` | `GET` | `{ data: ZwiftPowerRaceEntry[] }` — Rider's entire ZwiftPower race & event history in one JSON response. |
+| `/cache3/profile/{riderId}_signups.json` | `GET` | `{ data: ZwiftPowerEventListItem[] }` — Rider's upcoming signed-up events on ZwiftPower (only populated for opted-in ZwiftPower riders; synced periodically). |
 | `/cache3/profile/{riderId}_rider.json` | `GET` | Rider's ZP summary profile, team affiliation, category status, and zPoints. |
+| `/cache3/results/{eventId}_signups.json` | `GET` | `{ data: ZwiftPowerEventSignupEntry[] }` — Pre-race registered entrants for `{eventId}` with pen `label` (`1`–`5`), `zwid`, `name`, `tname`, `div`/`divw`, and `rank`. |
 | `/cache3/results/{eventId}_view.json` | `GET` | Official filtered results for event `{eventId}` (`zid`), with finish times, critical power splits, weight at race time, and DQ/enforcement flags. |
 | `/cache3/results/{eventId}_zwift.json` | `GET` | Unfiltered raw finishers list on ZwiftPower for `{eventId}`. |
 | `/api3.php?do=event_results&zid={eventId}` | `GET` | Dynamic DataTables fallback when `cache3` static JSON is unavailable or live. |
@@ -178,8 +195,8 @@ ZwiftPower is a PHP-based platform backed by cached JSON files (`cache3/`) and d
 
 ZwiftRacing.app computes community **vELO ratings** (`v2` and legacy), **Compound Score**, **Power Phenotype**, and **true category standings** (retaining private/hidden Zwift riders that ZwiftPower drops).
 
-### How We Fetch It Currently (`/api/zwiftracing/riders/{riderId}` & `/api/zwiftracing/events/{eventId}`)
-- Instead of requiring a developer API token upfront, `worker/index.ts` fetches the SSR HTML pages `https://zwiftracing.app/riders/{riderId}` and `https://zwiftracing.app/events/{eventId}` and [worker/seroval.ts](../worker/seroval.ts) parses the embedded `self.$R` seroval hydration stream (stripping Mongoose `$__` / `$isNew` / `_doc` metadata on event payloads).
+### How We Fetch It Currently (`/api/zwiftracing/events`, `/riders/{riderId}`, `/riders/{riderId}/rankings`, `/reference/ranks`, `/events/{eventId}`)
+- Instead of requiring a developer API token upfront, `worker/index.ts` fetches the SSR HTML pages `https://zwiftracing.app/events`, `https://zwiftracing.app/riders/{riderId}`, `https://zwiftracing.app/riders/{riderId}/rankings`, `https://zwiftracing.app/reference/ranks`, and `https://zwiftracing.app/events/{eventId}` and [worker/seroval.ts](../worker/seroval.ts) parses the embedded `self.$R` seroval hydration stream (stripping Mongoose `$__` / `$isNew` / `_doc` metadata on event and rankings payloads). `/api/zwiftracing/events` extracts upcoming events (`eventId`, `time`, `title`, `routeId`, `route`, `distance`, `elevation`, `numLaps`, `type`, `subType`, `staggeredStart`, `categories`, `signups`, `imageUrl`, `velo.factorWeights`) via `extractZwiftRacingUpcomingEvents`.
 - **Window caveat:** `overview.history` on `/riders/{riderId}` covers roughly the last **~90 days** of scored races, whereas `/events/{eventId}` returns full event details, `pens[]` (with ZRS `rangeLabel`, GPX `velo.factorWeights`, official vELO v2 `points.sof`, and Legacy v1 `results.averageRating`), `rules`, `route`, `courseProfile`, and per-pen `riders[]` (`position`, top-level legacy/overall `expectedPosition` + `expectedPlaceRange`, `velo.elo.expectedPosition` [course-weighted v2], `velo.seed.expectedPosition` [power-seed], `velo.elo.eventRating` [rider's course-weighted vELO — NOT pen SOF], `ratingBefore`, `rating`, `ratingDelta`, `phenotype`, `velo`, `wkg5`–`wkg1200`, `didNotFinish`, `disqualified`). True vELO v2 pen SOF comes from `pen.points.sof` (with `pen.riders[]` pre-race average fallback).
 - Reference docs for their hosted API: `https://www.zwiftracing.app/reference`.
 
@@ -192,10 +209,12 @@ ZwiftRacing.app computes community **vELO ratings** (`v2` and legacy), **Compoun
   - `seed`: `race`, `factors` (same 6 factor keys).
   - `power`: `wkg5`, `wkg15`, `wkg30`, `wkg60`, `wkg120`, `wkg300`, `wkg1200`. Optional/v1 fields absent from live SSR: `CP`, `AWC`, `compoundScore`, `powerRating`, `w5`–`w1200`.
   - `phenotype`: `version` (`4` on live SSR), `label` (`"sprinter"`, `"puncheur"`, `"pursuiter"`, `"climber"`, `"tt"`, `"allRounder"`), `confidence` (`0..1`). In `version: 4`, `scores`, `value`, and `bias` are omitted on live SSR and the 5 phenotype roles (`sprinter`, `puncheur`, `pursuiter`, `climber`, `tt`) map 1:1 to `seed.factors.{sprint, punch, pursuit, climb, timeTrial}`.
-- **90-Day Totals & Series Points:** `race` (`finishes`, `wins`, `podiums` [includes wins], `dnfs` over the 90-day window), `points` (`updatedAt`, `gc`, `sprint`, `climb`, `tt`).
+- **90-Day Totals, Series Points & Ladder Tiers:** `race` (`finishes`, `wins`, `podiums` [includes wins], `dnfs` over the 90-day window), `points` (`updatedAt`, `gc`, `sprint`, `climb`, `tt` each with `ranking`, `total`), `ladder` (`gc`, `sprint`, `climb`, `tt` each with `tier` 1–6 [`Rookie`, `Amateur`, `Elite`, `Pro`, `Champion`, `Legend`], `division` `3|2|1|null`, `points`, `floor`, `next`, `progress`, `pointsToNext`, `peak`, `places` `{ overall, category, women }`, and optional `legend` `{ place, above, below }`), and `gcSummary` (`points`, `categoryPlace`, `overallPlace`).
 
-### Observed Attribute Schema: `overview` & `overview.history[i]` (Race History)
-- **Top-level `overview`:** `riderId`, `days` (~90), `latest`, `history` (`ZwiftRacingRaceEntry[]`, returned newest-first; `event.title` may have trailing whitespace/tabs), `scoring`, `rankings` (`gc`, `sprint`, `climb`, `tt` each with `ranking` `0–100` percentile, `open`/`women` `{ category, place, total }`, and `delta7d`), `gcOverallPlace` (`{ rank, total } | null`), `legacyRatings` (`live`, `max30`, `max90`, `max30Expires`, `max90Expires` on vELO1 scale), `legacyHistory` (`{ event: { eventId, time, title }, rating, archived }[]`).
+### Observed Attribute Schema: `overview`, `/riders/{riderId}/rankings`, & `/reference/ranks`
+- **Top-level `overview`:** `riderId`, `days` (~90), `latest`, `history` (`ZwiftRacingRaceEntry[]`, returned newest-first; `event.title` may have trailing whitespace/tabs), `scoring` (chronological 90-day points timeline entries with `{ time, eventId, title, kind, gc, sprint, climb, tt, awarded, points, counted }`), `rankings` (`gc`, `sprint`, `climb`, `tt` each with `open`/`women` `{ category, place, total }`, `ladder` `{ tier, division, points, floor, next, progress, pointsToNext }`, `pointsDelta7d`, and legacy `ranking`/`delta7d`), `gcOverallPlace` (`{ rank, total } | null`), `legacyRatings` (`live`, `max30`, `max90`, `max30Expires`, `max90Expires` on vELO1 scale), `legacyHistory` (`{ event: { eventId, time, title }, rating, archived }[]`).
+- **Rider Rankings Detail (`/riders/{riderId}/rankings`):** Visualized in [ZwiftRacingRankingsSection.tsx](../src/components/ZwiftRacingRankingsSection.tsx) with helpers in [zwiftRacingRankings.ts](../src/lib/zwiftRacingRankings.ts). Returns `{ rider, rankings }` where `rankings` contains `riderId`, `days`, `scoring[]`, and `competitions.{gc|sprint|climb|tt}` with `places` (`overall`, `category`, `age`, `gender`) and `breakdown` (`points`, `counted[]` with `eventId`/`title`/`time`/`value`/`penFactor`/`weight`/`adds`/`expiresAt`/`position`/`finishers`/`penLabel`/`why`, `tail` `{ count, adds, expiresAt }`, and `notCounted[]` `{ eventId, title, time, value, reason }`).
+- **Tier Cutoffs & Distribution (`/reference/ranks?jersey=...`):** Returns `{ jersey, cutoffsVersion, activeRacers, suppressed, ranks[] }` with 16 ladder steps (`tier`, `division`, `floor`, `count`, `share`, `globalShare`).
 - **Per-race `overview.history[i]`:**
   - `event`: `eventId` (matches ZwiftPower `zid`), `time` (unix seconds), `title`, `type` (`"Race"`, etc.), `subType` (`"Scratch"`, `"Points"`, `"iTT"`, `"TTT"`, etc.), `imageUrl`, `subgroupId` (`A`–`E`), `distance` (km), `elevation` (meters), `numLaps`, `routeName`, `scoringEnabled`, `resultsFinalized`.
   - `place`: `positionInCategory` (true category finish **including private riders**), `penTotal` (total category entrants), `didNotFinish`, `disqualified`.
@@ -212,7 +231,7 @@ When the Zwift Core API returns an activity or race result, it identifies routes
 
 ### Key Community Repositories to Reference / Bundle
 1. **[`andipaetzold/zwift-data`](https://github.com/andipaetzold/zwift-data)** (Updated regularly, installable via npm or fetched as JSON):
-   - **Worlds & Routes:** Route names, distances, elevation gain, lead-in distance, and Strava segment links.
+   - **Worlds & Routes:** Route names, distances, elevation gain, lead-in distance, and Strava segment links. Bundled compactly in [src/lib/zwiftRoutes.ts](../src/lib/zwiftRoutes.ts) (353 numeric `routeId`s) and paired with live route resolution from ZwiftRacing `/events`.
    - **Segments:** Sprint and KOM arches per world.
 2. **Zwift Equipment / Frame & Wheel IDs (`bikes` & `wheels` lookup tables):**
    - Game asset dictionaries extracted from `ZwiftApp` log/asset files that map `frameId` and `wheelId` integers to frame/wheel names, star ratings, and community-tested CdA (aero) and weight parameters (similar to ZwiftER / ZwiftInsider speed test data).
@@ -223,13 +242,24 @@ When the Zwift Core API returns an activity or race result, it identifies routes
 
 ## 5. External Tool & Community Integrations
 
-Community external deep-dive views linked directly from Race History card footers and the Race Detail Hero (`RaceExternalLinks` in [src/components/RaceUi.tsx](../src/components/RaceUi.tsx), URL builders in [src/lib/raceHistory.ts](../src/lib/raceHistory.ts)) whenever the required fields are available:
+Community external deep-dive views linked directly from Ride History card footers and the Race Detail Hero (`RaceExternalLinks` in [src/components/RaceUi.tsx](../src/components/RaceUi.tsx), URL builders in [src/lib/rideHistory.ts](../src/lib/rideHistory.ts)) whenever the required fields are available:
 
 | Site / Tool | URL Format | Required Identifier(s) |
 | :--- | :--- | :--- |
+| **Zwift Companion Event** | `https://www.zwift.com/events/view/{eventId}` | Numeric Zwift `eventId` (Universal Link / App Link opening directly in the Zwift Companion App on mobile) |
 | **ZwiftPower Event** | `https://zwiftpower.com/events.php?zid={zid}` | ZwiftPower `zid` (`race.zp.zid`) |
 | **ZwiftRacing.app Event** | `https://zwiftracing.app/events/{eventId}/{subgroup}` | ZwiftRacing `event.eventId` + category subgroup (`zr.event.subgroupId` / `zp.category`) |
 | **ZwifterBikes Route** | `https://zwifterbikes.web.app/route/{routeSlug}` | Slugified ZwiftRacing `event.routeName` (`slugifyRouteName`) |
 | **Zwift Activity** | `https://www.zwift.com/activity/{activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
 | **ZwiftTools Bike Comparison** | `https://zwifttools.azurewebsites.net/bike-comparison?activity={activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
 | **ZwiftTools Race Replay** | `https://zwifttools.azurewebsites.net/race-replay?activity_id={activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
+
+
+---
+
+## MCP Parity Checklist (Required for New Features)
+Whenever a ticket adds or changes a data feature (new endpoint, ranking, metric, page), explicitly decide whether it belongs in the remote MCP server and record the decision in the PR:
+1. Is it read-only data about the signed-in rider (or a public event) that a model could usefully query? If yes, add or extend a tool in [worker/mcpTools.ts](../worker/mcpTools.ts) (reuse the existing `src/lib/*` logic; do not fork it) and add it to `MCP_TOOLS`.
+2. Enforce ownership for any per-rider private data and keep it read-only with row/size caps.
+3. Add a case to [tests/mcp.test.ts](../tests/mcp.test.ts), update the tool table above and the `TOOL_CATALOG` in `McpConnectModal.tsx`.
+4. If it should not be in MCP, note why in the PR (e.g. UI-only, mutates data, needs OAuth).

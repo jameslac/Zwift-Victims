@@ -832,12 +832,26 @@ export function buildRankingsSummary(
   const disciplines: DisciplineRankingSummary[] = RANKING_SPECS.map((spec) => {
     const entry = rankings?.[spec.id] as ZwiftRacingRankingEntry | undefined;
     const rawPct = finiteNonNegative(entry?.ranking);
-    const percentile = rawPct !== undefined ? clamp(0, 100, rawPct) : null;
-    const delta7d = finiteNumber(entry?.delta7d) ?? null;
+    const ladderPoints = finiteNonNegative(entry?.ladder?.points);
+    const percentile =
+      rawPct !== undefined
+        ? clamp(0, 100, rawPct)
+        : ladderPoints !== undefined
+          ? Math.round(ladderPoints)
+          : null;
+    const delta7d = finiteNumber(entry?.delta7d) ?? finiteNumber(entry?.pointsDelta7d) ?? null;
     const standing = isWomen && entry?.women ? entry.women : (entry?.open ?? entry?.women);
-    const place = finitePositive(standing?.place);
-    const total = finitePositive(standing?.total);
-    const catNum = finitePositive(standing?.category);
+    const ladderCat = entry?.ladder?.places?.category;
+    const ladderWomen = isWomen ? entry?.ladder?.places?.women : null;
+    const place =
+      finitePositive(standing?.place) ??
+      finitePositive(ladderWomen?.place) ??
+      finitePositive(ladderCat?.place);
+    const total =
+      finitePositive(standing?.total) ??
+      finitePositive(ladderWomen?.total) ??
+      finitePositive(ladderCat?.total);
+    const catNum = finitePositive(standing?.category) ?? finitePositive(ladderCat?.category);
     const tier = catNum !== undefined ? getVeloTierByNumber(catNum, tierSystem) : undefined;
 
     return {
@@ -852,7 +866,8 @@ export function buildRankingsSummary(
   });
 
   let gcOverallPlace: RankingsSummary['gcOverallPlace'];
-  const rawOverall = overview?.gcOverallPlace;
+  const rawOverall =
+    overview?.gcOverallPlace ?? rankings?.gc?.ladder?.places?.overall ?? undefined;
   if (rawOverall && typeof rawOverall === 'object') {
     const rank = finitePositive(rawOverall.rank);
     const total = finitePositive(rawOverall.total);
@@ -862,7 +877,8 @@ export function buildRankingsSummary(
   }
 
   const hasData =
-    gcOverallPlace !== undefined || disciplines.some((d) => d.percentile !== null);
+    gcOverallPlace !== undefined ||
+    disciplines.some((d) => d.percentile !== null || d.place !== undefined);
 
   return {
     disciplines,

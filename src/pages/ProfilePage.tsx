@@ -10,7 +10,7 @@ import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
 import { extractPowerProfileMetrics } from '../lib/powerBests';
 import { getXpProgress } from '../lib/profileXp';
-import type { AsyncState } from '../lib/raceHistory';
+import type { AsyncState } from '../lib/rideHistory';
 import {
   formatDistance,
   formatDrops,
@@ -24,7 +24,7 @@ import {
   formatRiderName,
   getFavoriteCategory,
 } from '../lib/useRiderProfile';
-import { useRiderRaceHistory } from '../lib/useRiderRaceHistory';
+import { useRiderRideHistory } from '../lib/useRiderRideHistory';
 
 function categoryPillTone(cat: string | undefined): string {
   const lead = cat?.trim().toUpperCase()[0];
@@ -143,7 +143,7 @@ export default function ProfilePage({
   const [subTab, setSubTab] = useState<ProfileSubTab>('overview');
   const [mcpOpen, setMcpOpen] = useState(false);
 
-  const { zpState, zrState } = useRiderRaceHistory(profile.id, {
+  const { zpState, zrState } = useRiderRideHistory(profile.id, {
     includeActivities: false,
   });
 
@@ -412,7 +412,7 @@ export default function ProfilePage({
                   <h2 className="text-sm font-extrabold text-slate-100">Connect AI / MCP</h2>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Link Gemini CLI, Claude Code, or Claude Desktop to query your Zwift races and
+                  Link Antigravity, Claude, or any MCP-capable AI client to query your Zwift races and
                   telemetry on demand.
                 </p>
               </div>
@@ -430,7 +430,11 @@ export default function ProfilePage({
 
       {/* Tab 2: ZwiftRacing & Phenotype */}
       {subTab === 'zwiftracing' && (
-        <ZwiftRacingProfileSection profileId={profile.id} zrState={zrState} />
+        <ZwiftRacingProfileSection
+          profileId={profile.id}
+          isOwnProfile={isOwnProfile}
+          zrState={zrState}
+        />
       )}
 
       {/* Tab 3: Power Curve & Interval Bests */}

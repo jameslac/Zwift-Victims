@@ -1,6 +1,14 @@
 import type { ZwiftCompetitionMetrics, ZwiftProfile } from '../src/api/zwiftCore';
-import type { ZwiftRacingEventResponse, ZwiftRacingRiderResponse } from '../src/api/zwiftRacing';
-import { extractZwiftRacingData, extractZwiftRacingEventData } from './seroval';
+import type {
+  ZwiftRacingEventResponse,
+  ZwiftRacingRiderRankingsResponse,
+  ZwiftRacingRiderResponse,
+} from '../src/api/zwiftRacing';
+import {
+  extractZwiftRacingData,
+  extractZwiftRacingEventData,
+  extractZwiftRacingRiderRankings,
+} from './seroval';
 
 export const ZWIFT_AUTH_URL =
   'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/token';
@@ -235,6 +243,17 @@ export async function fetchZwiftRacingEventData(
   }
   const extracted = extractZwiftRacingEventData(htmlOrErr);
   return extracted as unknown as ZwiftRacingEventResponse | null;
+}
+
+export async function fetchZwiftRacingRankingsData(
+  riderId: number,
+): Promise<ZwiftRacingRiderRankingsResponse> {
+  const htmlOrErr = await fetchZwiftRacingHtml(`/riders/${riderId}/rankings`);
+  if (htmlOrErr instanceof Response) {
+    await htmlOrErr.body?.cancel();
+    return { rider: null, rankings: null };
+  }
+  return extractZwiftRacingRiderRankings(htmlOrErr) as unknown as ZwiftRacingRiderRankingsResponse;
 }
 
 function isAllowedTelemetryHost(hostname: string): boolean {

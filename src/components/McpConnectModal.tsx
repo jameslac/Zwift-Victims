@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  buildAntigravityCliCommand,
+  buildAntigravityConfigJson,
   buildClaudeCodeCommand,
   buildClaudeCodeJson,
   buildClaudeDesktopConfigJson,
-  buildGeminiCliCommand,
-  buildGeminiCliSettingsJson,
-  createMcpToken,
+    createMcpToken,
   fetchMcpTokens,
   revokeAllMcpTokens,
   revokeMcpToken,
@@ -15,7 +15,7 @@ import type { McpTokenSummary } from '../api/mcpTokens';
 import { AuthError } from '../api/zwiftCore';
 import { useAuth } from '../auth/AuthContext';
 
-type ClientTab = 'gemini' | 'claude-code' | 'claude-desktop';
+type ClientTab = 'generic' | 'antigravity' | 'claude-code' | 'claude-desktop';
 
 const TOKEN_PLACEHOLDER = '<YOUR_MCP_TOKEN>';
 
@@ -31,6 +31,7 @@ const TOOL_CATALOG = [
   { name: 'get_activity_stream', desc: 'Resampled or 1s telemetry CSV/JSON with row caps' },
   { name: 'get_power_curve', desc: 'All-time, 90-day, and ZwiftPower race bests' },
   { name: 'get_race_results', desc: 'Unified pen standings, vELO, ZRS, and splits' },
+  { name: 'get_rankings', desc: 'ZwiftRacing tier ladder, points, and counted races' },
   { name: 'get_intervals', desc: 'FIT laps and detected high-intensity work intervals' },
 ] as const;
 
@@ -94,7 +95,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
   const [minting, setMinting] = useState(false);
   const [mintedToken, setMintedToken] = useState<string | null>(null);
 
-  const [clientTab, setClientTab] = useState<ClientTab>('gemini');
+  const [clientTab, setClientTab] = useState<ClientTab>('generic');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
@@ -245,7 +246,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
             </h2>
             <p className="text-xs text-slate-400">
               Query your own rides, power curves, race standings, and FIT telemetry directly from
-              Gemini CLI, Claude Code, or Claude Desktop without exporting files.
+              Antigravity, Claude, or any MCP-capable client without exporting files.
             </p>
           </div>
           <button
@@ -320,7 +321,7 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
               maxLength={48}
               value={labelInput}
               onChange={(e) => setLabelInput(e.target.value)}
-              placeholder="Device label (e.g. MacBook Gemini CLI)"
+              placeholder="Device label (e.g. MacBook Antigravity)"
               aria-label="MCP token label"
               disabled={!configured || minting}
               className="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-accent disabled:opacity-50"
@@ -398,11 +399,12 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
           <div
             role="tablist"
             aria-label="MCP client setup tabs"
-            className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-xl bg-slate-950 border border-slate-800 p-1"
           >
             {(
               [
-                { id: 'gemini', label: 'Gemini CLI' },
+                { id: 'generic', label: 'Any client' },
+                { id: 'antigravity', label: 'Antigravity' },
                 { id: 'claude-code', label: 'Claude Code' },
                 { id: 'claude-desktop', label: 'Claude Desktop' },
               ] as const
@@ -427,21 +429,38 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
             })}
           </div>
 
-          {clientTab === 'gemini' && (
+          {clientTab === 'generic' && (
+            <div className="space-y-2.5">
+              <CopySnippetBlock
+                label="Header (set on the connector / MCP server)"
+                copyId="generic-header"
+                copiedKey={copiedKey}
+                onCopy={(k, v) => void copyText(k, v)}
+                code={`Authorization: Bearer ${activeSnippetToken}`}
+              />
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Add a remote MCP server / custom connector in your client using the endpoint URL
+                above (Streamable HTTP) and the header above. Use this for Gemini web, claude.ai,
+                or any client that has a &quot;custom connector / remote MCP&quot; form.
+              </p>
+            </div>
+          )}
+
+          {clientTab === 'antigravity' && (
             <div className="space-y-2.5">
               <CopySnippetBlock
                 label="CLI Command"
-                copyId="gemini-cmd"
+                copyId="agy-cmd"
                 copiedKey={copiedKey}
                 onCopy={(k, v) => void copyText(k, v)}
-                code={buildGeminiCliCommand({ endpointUrl, token: activeSnippetToken })}
+                code={buildAntigravityCliCommand({ endpointUrl, token: activeSnippetToken })}
               />
               <CopySnippetBlock
-                label="~/.gemini/settings.json"
-                copyId="gemini-json"
+                label="~/.gemini/config/mcp_config.json"
+                copyId="agy-json"
                 copiedKey={copiedKey}
                 onCopy={(k, v) => void copyText(k, v)}
-                code={buildGeminiCliSettingsJson({ endpointUrl, token: activeSnippetToken })}
+                code={buildAntigravityConfigJson({ endpointUrl, token: activeSnippetToken })}
               />
             </div>
           )}
@@ -486,9 +505,10 @@ export default function McpConnectModal({ onClose }: { onClose: () => void }) {
           )}
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Web apps (<code className="text-slate-300">claude.ai</code> custom connectors and{' '}
-            <code className="text-slate-300">gemini.google.com</code>) require OAuth 2.1; for
-            browser chat sessions, use <strong className="text-slate-300">Select &amp; Export</strong>{' '}
+            Web apps (<code className="text-slate-300">claude.ai</code>,{' '}
+            <code className="text-slate-300">gemini.google.com</code>) connect by URL, but only
+            work if they allow a custom Authorization header (full OAuth sign-in is not built
+            yet). Otherwise, use <strong className="text-slate-300">Select &amp; Export</strong>{' '}
             on Race History to attach CSVs directly.
           </p>
         </div>
