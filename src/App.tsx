@@ -7,6 +7,7 @@ import ActivityDetailPage from './pages/ActivityDetailPage';
 import EventsCalendarPage from './pages/EventsCalendarPage';
 import HomePage from './pages/HomePage';
 import LoginPage from './pages/LoginPage';
+import OAuthAuthorizePage from './pages/OAuthAuthorizePage';
 import RaceDetailPage from './pages/RaceDetailPage';
 import RideHistoryPage from './pages/RideHistoryPage';
 import VictimsPage from './pages/VictimsPage';
@@ -30,6 +31,7 @@ export default function App() {
                 <Route path="/activities/:activityId" element={<ActivityDetailPage />} />
                 <Route path="/riders/:riderId/activities/:activityId" element={<ActivityDetailPage />} />
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </AuthProvider>

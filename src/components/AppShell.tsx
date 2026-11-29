@@ -8,6 +8,7 @@ import { useTheme } from '../lib/ThemeContext';
 import { COLOR_SCHEMES } from '../lib/themeConfig';
 import { formatRiderName, getFavoriteCategory } from '../lib/useRiderProfile';
 import type { UnitSystem } from '../lib/units';
+import McpConnectModal from './McpConnectModal';
 
 export type ActiveNavTab = 'profile' | 'history' | 'events' | 'victims' | 'detail';
 
@@ -228,6 +229,7 @@ export function AppHeader({
   const { colorScheme, setColorScheme, studioOpen, setStudioOpen } = useTheme();
   const [lookupId, setLookupId] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
 
   const currentScheme = COLOR_SCHEMES.find((s) => s.id === colorScheme) ?? COLOR_SCHEMES[0];
 
@@ -676,7 +678,19 @@ export function AppHeader({
               </div>
             </div>
 
-            <div className="border-t border-slate-800 pt-4">
+            <div className="border-t border-slate-800 pt-4 space-y-2.5">
+              {authProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setMcpOpen(true);
+                  }}
+                  className="w-full rounded-xl border border-accent/40 bg-accent/10 py-2.5 px-3 text-xs font-bold text-accent-text hover:bg-accent/20 transition-colors"
+                >
+                  Connect AI / MCP
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -731,6 +745,7 @@ export function AppHeader({
       </nav>
 
       {studioOpen && <ThemePreferencesModal onClose={() => setStudioOpen(false)} />}
+      {mcpOpen && <McpConnectModal onClose={() => setMcpOpen(false)} />}
     </>
   );
 }

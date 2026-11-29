@@ -56,6 +56,60 @@ All browser calls hit same-origin `/api/*` endpoints exposed by [worker/index.ts
 | `GET /api/zwiftracing/riders/{riderId}/rankings` | — | `zwiftracing.app/riders/{riderId}/rankings` | `fetchZwiftRacingRiderRankings` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`extractZwiftRacingRiderRankings`) and returns `{ rider, rankings }` with 90-day `scoring[]` timeline and `competitions.{gc\|sprint\|climb\|tt}` places & points breakdowns. |
 | `GET /api/zwiftracing/reference/ranks` | `jersey` (`gc\|sprint\|climb\|tt`) | `zwiftracing.app/reference/ranks` | `fetchZwiftRacingTierPopulation` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) (`extractZwiftRacingTierPopulation`) and returns `{ jersey, cutoffsVersion, activeRacers, suppressed, ranks }`. |
 | `GET /api/zwiftracing/events/{eventId}` | — | `zwiftracing.app/events/{eventId}` | `fetchZwiftRacingEvent` (`zwiftRacing.ts`) | Requires verified `Authorization: Bearer <token>`. Scrapes SSR HTML via [seroval.ts](../worker/seroval.ts) and returns event metadata, ZRS pen ranges, and per-pen `riders[]` (with Mongoose `$__` internals stripped). |
+| `POST /mcp` (plus `OPTIONS`/`DELETE`) | — | Local Worker MCP Handler ([worker/mcp.ts](../worker/mcp.ts)) | — | Stateless Streamable HTTP JSON-RPC 2.0 MCP endpoint. Authenticated via per-user `Authorization: Bearer zv_mcp_<tokenId>.<secret>` (from `/oauth/token` or `/api/mcp/tokens`) stored encrypted in `MCP_TOKENS` KV. Read-only tools only; returns RFC 9728 `WWW-Authenticate` on `401`. |
+| `GET /.well-known/oauth-protected-resource` (+ `/mcp` suffix) | — | Local Worker OAuth ([worker/mcpOAuth.ts](../worker/mcpOAuth.ts)) | — | RFC 9728 OAuth 2.0 Protected Resource Metadata pointing to `<origin>` as Authorization Server and `mcp:read` scope. |
+| `GET /.well-known/oauth-authorization-server` (+ `/openid-configuration`) | — | Local Worker OAuth ([worker/mcpOAuth.ts](../worker/mcpOAuth.ts)) | — | RFC 8414 Authorization Server Metadata (DCR, CIMD, PKCE `S256`, `iss` param, `authorization_code` + `refresh_token`). |
+| `POST /oauth/register` | — | Local Worker KV (`MCP_TOKENS`) | — | RFC 7591 Dynamic Client Registration. Validates `https:` (non-private) or loopback `http:` redirect URIs and stores client metadata in KV for 180 days. |
+| `GET /oauth/authorize` | OAuth 2.1 query params | Static SPA (`OAuthAuthorizePage.tsx`) | — | User consent & optional inline Zwift login UI; calls `/api/mcp/oauth/client-info` and `/api/mcp/oauth/approve`. |
+| `GET /api/mcp/oauth/client-info` | OAuth 2.1 query params | Local Worker OAuth ([worker/mcpOAuth.ts](../worker/mcpOAuth.ts)) | `OAuthAuthorizePage` | Same-origin validation of `response_type=code`, PKCE `S256`, `resource`, registered/CIMD `client_id`, and exact `redirect_uri`. |
+| `POST /api/mcp/oauth/approve` | — | Local Worker KV (`MCP_TOKENS`) | `OAuthAuthorizePage` | Same-origin + verified Zwift Bearer required. Issues a single-use 5-minute split-key authorization code (`zv_code_...`) and returns callback URL with RFC 9207 `iss`. |
+| `POST /oauth/token` | — | Local Worker KV (`MCP_TOKENS`) | — | Exchanges PKCE `S256` `authorization_code` for a 24h access token + 90d rotating refresh token (`zv_rt_...`), or rotates `refresh_token` grants. |
+| `POST /oauth/revoke` | — | Local Worker KV (`MCP_TOKENS`) | — | RFC 7009 token revocation for both access (`zv_mcp_`) and refresh (`zv_rt_`) tokens. |
+| `GET /api/mcp/tokens` | — | Local Worker KV (`MCP_TOKENS`) | `fetchMcpTokens` (`mcpTokens.ts`) | Same-origin + verified Zwift Bearer required. Lists active MCP tokens (manual and OAuth) for the signed-in rider (`configured: false` if `MCP_TOKENS` KV is not yet bound). |
+| `POST /api/mcp/tokens` | — | Local Worker KV (`MCP_TOKENS`) | `createMcpToken` (`mcpTokens.ts`) | Same-origin + verified Zwift Bearer required. Mints a manual split-key AES-256-GCM encrypted MCP token (max 10 active/rider, TTL 1–365 days). |
+| `DELETE /api/mcp/tokens` | — | Local Worker KV (`MCP_TOKENS`) | `revokeAllMcpTokens` (`mcpTokens.ts`) | Same-origin + verified Zwift Bearer required. Revokes all MCP tokens owned by the signed-in rider. |
+| `DELETE /api/mcp/tokens/{tokenId}` | — | Local Worker KV (`MCP_TOKENS`) | `revokeMcpToken` (`mcpTokens.ts`) | Same-origin + verified Zwift Bearer required. Revokes one owned MCP token immediately. |
+
+---
+
+## Remote MCP Server (`/mcp`)
+
+The Worker exposes a stateless, read-only **Model Context Protocol (MCP)** endpoint at `/mcp` using **Streamable HTTP** (`POST` JSON-RPC 2.0, `OPTIONS` CORS preflight, `DELETE` 204, `GET` 405). No Durable Objects or `nodejs_compat` flags are required.
+
+### Authentication & Split-Key KV Encryption (`worker/mcpAuth.ts` & `worker/mcpOAuth.ts`)
+- **Opaque Per-User Token Format:** `zv_mcp_<tokenId>.<secret>` (`tokenId`: 16 random bytes base64url; `secret`: 32 random bytes base64url).
+- **Zero-Plaintext Server Storage:** The client retains `secret` (never stored in KV). The Worker stores `keyCheck = SHA-256("zv-mcp-chk-v1:" + secret)` and encrypts `{ zwiftAccessToken, zwiftRefreshToken, zwiftExpiresAt }` using **AES-256-GCM** keyed by `SHA-256("zv-mcp-enc-v1:" + secret + optionalPepper)` with `additionalData = "zv-mcp:<tokenId>:<riderId>"`.
+- **MCP OAuth 2.1 Flow (`worker/mcpOAuth.ts`):** Supports RFC 9728 discovery (`/.well-known/oauth-protected-resource`), RFC 8414 metadata (`/.well-known/oauth-authorization-server`), RFC 7591 Dynamic Client Registration (`/oauth/register`), Client ID Metadata Documents (CIMD HTTPS URLs, SSRF-checked), mandatory PKCE `S256`, RFC 8707 `resource` audience binding (`https://<origin>/mcp`), and RFC 9207 `iss` parameter. Authorization codes (`zv_code_<id>.<secret>`) expire in 5 minutes (single-use) and encrypt the Zwift bundle in KV under `secret`. Token exchange issues a **24h access token** (`zv_mcp_...`) + **90d rotating refresh token** (`zv_rt_...`, storing AES-256-GCM encrypted `{ accessSecret }`), appearing in **Active Tokens** alongside manual tokens for immediate revocation.
+- **Automatic Zwift Refresh:** When an incoming `/mcp` call sees `zwiftExpiresAt` within 2 minutes of expiry (or receives an upstream `401`), the Worker exchanges `zwiftRefreshToken` with `secure.zwift.com` and re-encrypts the updated token bundle in KV with a fresh 12-byte IV.
+- **KV Provisioning (`MCP_TOKENS`):** Phase 1 targets a small trusted group using the KV keystore (a planned Phase 2 will add a no-login **Public mode** by Rider ID alongside **Enhanced mode**). `wrangler.jsonc` binds `MCP_TOKENS` in both top-level `kv_namespaces` (production `id` + `wrangler dev` `preview_id`) and `previews.kv_namespaces` (Cloudflare Worker Previews, since Wrangler v4 does not automatically inherit top-level bindings into `previews`). Keep optional `MCP_TOKEN_PEPPER` as a Cloudflare Worker secret (via Dashboard or `npx wrangler secret put MCP_TOKEN_PEPPER`) for server-side key peppering — never commit secrets to `wrangler.jsonc`.
+
+### Connecting Clients (Verified vs. Unverified)
+Web connectors that use MCP OAuth 2.1 only need the endpoint URL (`https://<your-worker>/mcp`, with Client ID and Client Secret left blank); header-based clients use `Authorization: Bearer zv_mcp_...`.
+
+| Client | How to connect | Status |
+| :--- | :--- | :--- |
+| **Gemini web / claude.ai (OAuth 2.1 custom connectors)** | Paste `https://<your-worker>/mcp`, leave **Client ID** and **Client secret** blank (automatic DCR/CIMD + PKCE `S256`), and approve on `/oauth/authorize`. | Supported via OAuth 2.1 |
+| **Antigravity CLI / App / IDE** | `agy mcp add --header "Authorization: Bearer <token>" zwift-victims <url>` or `~/.gemini/config/mcp_config.json` with `serverUrl` + `headers` (`httpUrl` is NOT supported; Streamable HTTP only). | Documented (antigravity.google/docs/mcp) |
+| **Claude Code** | `claude mcp add --transport http zwift-victims <url> --header "Authorization: Bearer <token>"` | Documented |
+| **Claude Desktop (JSON config)** | JSON config is stdio-only, so bridge with `npx -y mcp-remote <url> --header Authorization:${AUTH_HEADER}` (token in `env`). | Documented bridge |
+| **Gemini CLI** | Uses `httpUrl` + `headers`; project direction is toward Antigravity CLI, so no snippet is shipped. | Not targeted |
+
+### Read-Only MCP Tools (`worker/mcpTools.ts`)
+All 7 tools declare `annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true }` and enforce `riderId` ownership on private activity endpoints.
+
+| Tool | Parameters | Defaults & Caps | Data Sources |
+| :--- | :--- | :--- | :--- |
+| `get_activities` | `type?` (`all`, `race`, `ride`, `group_ride`, `workout`, `free_ride`), `fromDate?`, `toDate?`, `search?`, `limit?`, `offset?` | `limit: 20` (max `50`), scans up to 200 recent Core activities + full ZP history | Zwift Core + ZwiftPower + ZwiftRacing (`mergeActivities`) |
+| `get_activity_detail` | `activityId` (required numeric string) | Ownership verified against `session.riderId` | Zwift Core `/api/activities/{id}` + ZP/ZR match |
+| `get_activity_stream` | `activityId` (required), `resample?`, `fields?`, `startSec?`, `endSec?`, `maxRows?`, `format?` (`csv` \| `json`) | `resample: 5`s (`1–60`), `maxRows: 720` (hard cap `2000`), `12 MB` FIT cap | Worker FIT decode (`@garmin/fitsdk`) with `fitnessData` JSON fallback (`telemetryCore.ts`) |
+| `get_power_curve` | `range?` (`all`, `all_time`, `90d`, `race_best`) | `range: "all"` | Zwift Core `/api/power-curve/power-profile` + ZP + ZR (`buildPowerBests`) |
+| `get_race_results` | `eventId` (required), `category?`, `limit?`, `offset?` | Auto-selects user's pen; `limit: 50` (max `100`) | Zwift Core `/api/race-results/entries` + `/api/public/events/{id}` + ZR + ZP (`mergePenStandings`) |
+| `get_rankings` | `jersey?` (`all`, `gc`, `sprint`, `climb`, `tt`), `includeBreakdown?` | `jersey: "all"`, top 10 counted races per jersey when breakdown requested | ZwiftRacing.app `/riders/{id}/rankings` SSR (`extractZwiftRacingRiderRankings`) |
+| `get_intervals` | `activityId` (required), `mode?` (`auto`, `laps`, `efforts`), `minEffortSec?` | `mode: "auto"`, `minEffortSec: 30`, top 30 detected intervals | FIT `lapMesgs` + 10s rolling power effort detection (`telemetryCore.ts`) |
+
+### Cloudflare Worker Limits & Stream Guardrails
+- **FIT Binary Size Cap:** `12 MB` (`MAX_FIT_BYTES`) before decoding to stay comfortably within Worker memory and CPU limits.
+- **CPU Budget Considerations:** Resampling defaults to **5s** (`resample: 5`) and **720 rows** (`maxRows: 720`, max `2000`, `startSec`/`endSec` window pagination) so payloads stay compact inside LLM context windows. Decoding large multi-hour FIT binaries (`@garmin/fitsdk`) runs comfortably inside the Cloudflare Workers Paid plan CPU limit (30s default), whereas long >1h FIT files may exceed the 10ms Free plan CPU limit (falling back gracefully to `fitnessData` when FIT is unavailable).
 
 ---
 
@@ -203,3 +257,13 @@ Community external deep-dive views linked directly from Ride History card footer
 | **Zwift Activity** | `https://www.zwift.com/activity/{activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
 | **ZwiftTools Bike Comparison** | `https://zwifttools.azurewebsites.net/bike-comparison?activity={activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
 | **ZwiftTools Race Replay** | `https://zwifttools.azurewebsites.net/race-replay?activity_id={activityIdStr}` | 64-bit Zwift activity ID (`id_str` from `/api/profiles/{riderId}/activities`) |
+
+
+---
+
+## MCP Parity Checklist (Required for New Features)
+Whenever a ticket adds or changes a data feature (new endpoint, ranking, metric, page), explicitly decide whether it belongs in the remote MCP server and record the decision in the PR:
+1. Is it read-only data about the signed-in rider (or a public event) that a model could usefully query? If yes, add or extend a tool in [worker/mcpTools.ts](../worker/mcpTools.ts) (reuse the existing `src/lib/*` logic; do not fork it) and add it to `MCP_TOOLS`.
+2. Enforce ownership for any per-rider private data and keep it read-only with row/size caps.
+3. Add a case to [tests/mcp.test.ts](../tests/mcp.test.ts), update the tool table above and the `TOOL_CATALOG` in `McpConnectModal.tsx`.
+4. If it should not be in MCP, note why in the PR (e.g. UI-only, mutates data, needs OAuth).

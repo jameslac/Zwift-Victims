@@ -19,6 +19,9 @@ new upstream endpoints, Cloudflare Worker relay routes, or payload attributes ar
 modified, update [docs/API_REFERENCE.md](docs/API_REFERENCE.md) in the same PR so future tickets
 know what already exists.
 
+## MCP Parity Review (New Features)
+Whenever we add or change a data feature (new endpoint, ranking, metric, page), **explicitly decide whether it should also be exposed through the remote MCP server** (`worker/mcpTools.ts`, see "MCP Parity Checklist" in [docs/API_REFERENCE.md](docs/API_REFERENCE.md)). Either add/extend a read-only tool (reusing `src/lib/*` logic, with a `tests/mcp.test.ts` case and docs/UI tool-catalog update) or note in the PR why not. Also consider the planned **Phase 2 two-tier split** (Public Rider-ID mode via ZwiftPower/ZwiftRacing with no login vs. Enhanced logged-in mode via Zwift Core + `MCP_TOKENS` KV) when deciding which mode(s) a new feature supports.
+
 ## UI Navigation, Sub-Tabbed Layout & Page vs. Section Placement
 We organize the app into distinct top-level pages with **Hybrid Navigation** (fixed 3-tab bottom bar on mobile + segmented top pill bar on desktop + slide-over utility/theme menu in `src/components/AppShell.tsx`) rather than a single long scrolling page:
 - **Profile (`/` & `/riders/:riderId` → `src/pages/HomePage.tsx` → `src/pages/ProfilePage.tsx`)**: Landing/rider-resolution wrapper (`HomePage`) rendering all things about the rider (`ProfilePage`), organized into a compact Rider Identity Hero + **Sub-Tabs** (`Overview & Bio` | `ZwiftRacing & Phenotype` | `Power Curve & Bests`).
