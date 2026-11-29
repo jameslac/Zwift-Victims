@@ -5,7 +5,7 @@ import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
 import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import LazyActivityExportModal from '../components/LazyActivityExportModal';
-import { AppHeader, RiderContextBanner } from '../components/AppShell';
+import { AppHeader } from '../components/AppShell';
 import InfoTooltip from '../components/InfoTooltip';
 import {
   ActivityTypeBadge,
@@ -805,14 +805,13 @@ function RiderRideHistoryView({
     <main className="min-h-dvh max-w-5xl mx-auto p-4 sm:p-8 pb-24 md:pb-12 space-y-6">
       <AppHeader
         isOwnProfile={isOwnProfile}
+        inspectedProfile={isOwnProfile ? undefined : profile}
         targetRiderId={profile.id}
         units={units}
         onUnitsChange={setUnits}
         onLogout={logout}
         activeTab="history"
       />
-
-      <RiderContextBanner profile={profile} isOwnProfile={isOwnProfile} />
 
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

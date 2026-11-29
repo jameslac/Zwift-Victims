@@ -202,6 +202,7 @@ export function ThemePreferencesModal({ onClose }: { onClose: () => void }) {
 
 export function AppHeader({
   isOwnProfile,
+  inspectedProfile,
   units,
   onUnitsChange,
   onLogout,
@@ -211,6 +212,7 @@ export function AppHeader({
   activeTab: explicitActiveTab,
 }: {
   isOwnProfile: boolean;
+  inspectedProfile?: ZwiftProfile;
   units: UnitSystem;
   onUnitsChange: (u: UnitSystem) => void;
   onLogout: () => void;
@@ -291,21 +293,25 @@ export function AppHeader({
       to: historyPath,
       icon: <HistoryNavIcon className="w-4 h-4 shrink-0" />,
     },
-    {
-      id: 'events',
-      label: 'Events',
-      shortLabel: 'Events',
-      to: eventsPath,
-      icon: <EventsNavIcon className="w-4 h-4 shrink-0" />,
-    },
-    {
-      id: 'victims',
-      label: 'Victims',
-      shortLabel: 'Victims',
-      to: victimsPath,
-      icon: <VictimsNavIcon className="w-4 h-4 shrink-0" />,
-      badge: rivalsCount > 0 ? rivalsCount : undefined,
-    },
+    ...(isOwnProfile
+      ? [
+          {
+            id: 'events' as const,
+            label: 'Events',
+            shortLabel: 'Events',
+            to: eventsPath,
+            icon: <EventsNavIcon className="w-4 h-4 shrink-0" />,
+          },
+          {
+            id: 'victims' as const,
+            label: 'Victims',
+            shortLabel: 'Victims',
+            to: victimsPath,
+            icon: <VictimsNavIcon className="w-4 h-4 shrink-0" />,
+            badge: rivalsCount > 0 ? rivalsCount : undefined,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -445,8 +451,8 @@ export function AppHeader({
           </div>
         </div>
 
-        {((backTo && backLabel) || (!isOwnProfile && !backTo)) && (
-          <div className="mt-2 pt-2 border-t border-slate-800/70 flex items-center gap-2">
+        {((backTo && backLabel) || (!isOwnProfile && !inspectedProfile)) && (
+          <div className="mt-2 pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-2">
             {backTo && backLabel && (
               <Link
                 to={backTo}
@@ -456,7 +462,7 @@ export function AppHeader({
               </Link>
             )}
 
-            {!isOwnProfile && !backTo && (
+            {!isOwnProfile && !inspectedProfile && (
               <Link
                 to="/"
                 className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent-text hover:bg-accent/20 transition-colors shrink-0"
@@ -464,6 +470,12 @@ export function AppHeader({
                 <span>← My Profile</span>
               </Link>
             )}
+          </div>
+        )}
+
+        {!isOwnProfile && inspectedProfile && (
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800/70">
+            <RiderContextBanner profile={inspectedProfile} isOwnProfile={isOwnProfile} embedded />
           </div>
         )}
       </header>
@@ -685,7 +697,11 @@ export function AppHeader({
         aria-label="Mobile bottom navigation"
         className="fixed bottom-0 inset-x-0 z-30 md:hidden backdrop-blur-xl bg-slate-950/95 border-t border-slate-800/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       >
-        <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
+        <div
+          className={`max-w-md mx-auto grid gap-1 ${
+            navItems.length === 2 ? 'grid-cols-2' : 'grid-cols-4'
+          }`}
+        >
           {navItems.map((item) => {
             const active = inferredTab === item.id;
             return (
@@ -722,9 +738,11 @@ export function AppHeader({
 export function RiderContextBanner({
   profile,
   isOwnProfile,
+  embedded = false,
 }: {
   profile: ZwiftProfile;
   isOwnProfile: boolean;
+  embedded?: boolean;
 }) {
   const { isFavorite, toggleFavorite } = useFavorites();
   if (isOwnProfile) return null;
@@ -734,7 +752,13 @@ export function RiderContextBanner({
   const favorited = isFavorite(profile.id);
 
   return (
-    <div className="rounded-2xl bg-slate-900/90 border border-accent/35 p-3 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3">
+    <div
+      className={
+        embedded
+          ? 'rounded-xl bg-slate-900/95 border border-accent/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2'
+          : 'rounded-2xl bg-slate-900/90 border border-accent/35 p-3 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-3'
+      }
+    >
       <div className="flex items-center gap-2.5 min-w-0">
         {profile.imageSrc ? (
           <img
@@ -781,9 +805,13 @@ export function RiderContextBanner({
         </button>
         <Link
           to="/"
-          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors"
+          className={
+            embedded
+              ? 'inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-bold text-accent-text hover:bg-accent/20 transition-colors'
+              : 'inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-accent/60 hover:text-accent-text transition-colors'
+          }
         >
-          <span>My Profile</span>
+          <span>{embedded ? '← My Profile' : 'My Profile'}</span>
         </Link>
       </div>
     </div>
