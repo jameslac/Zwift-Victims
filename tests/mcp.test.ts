@@ -897,11 +897,39 @@ test('All 6 MCP tools work end-to-end with Streamable HTTP, FIT decoding, fitnes
 
     const listRes = await callMcp(env, { jsonrpc: '2.0', id: 'list-1', method: 'tools/list' }, token);
     const listJson = (await listRes.json()) as {
-      result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
+      result: {
+        tools: Array<{
+          name: string;
+          inputSchema: Record<string, unknown>;
+          annotations: { readOnlyHint: boolean };
+        }>;
+      };
     };
     assert.equal(listJson.result.tools.length, 7);
+    const assertNoUnsupportedSchemaKeywords = (node: unknown, path: string): void => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach((item, idx) => assertNoUnsupportedSchemaKeywords(item, `${path}[${idx}]`));
+        return;
+      }
+      const record = node as Record<string, unknown>;
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(record, 'additionalProperties'),
+        false,
+        `Unexpected additionalProperties at ${path}`,
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(record, 'default'),
+        false,
+        `Unexpected default at ${path}`,
+      );
+      for (const [key, val] of Object.entries(record)) {
+        assertNoUnsupportedSchemaKeywords(val, `${path}.${key}`);
+      }
+    };
     for (const tool of listJson.result.tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
+      assertNoUnsupportedSchemaKeywords(tool.inputSchema, `${tool.name}.inputSchema`);
     }
 
     // 2. get_activities filtered to races

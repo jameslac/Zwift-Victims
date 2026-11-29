@@ -8,14 +8,14 @@ const SUPPORTED_PROTOCOL_VERSIONS = [
   '2025-03-26',
   '2024-11-05',
 ] as const;
-const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const MAX_JSON_RPC_BATCH = 20;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id',
+    'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Last-Event-ID',
   'Access-Control-Expose-Headers': 'WWW-Authenticate, MCP-Protocol-Version',
   'Cache-Control': 'no-store',
 };
@@ -115,6 +115,7 @@ async function handleJsonRpcMessage(
           ? (req.params as Record<string, unknown>)
           : {};
       const protocolVersion = negotiateProtocolVersion(params.protocolVersion);
+      console.log('[mcp] rpc', { method: 'initialize', protocolVersion });
       return rpcSuccess(id, {
         protocolVersion,
         capabilities: {
@@ -131,9 +132,11 @@ async function handleJsonRpcMessage(
     }
 
     case 'ping':
+      console.log('[mcp] rpc', { method: 'ping' });
       return rpcSuccess(id, {});
 
     case 'tools/list':
+      console.log('[mcp] rpc', { method: 'tools/list', toolCount: MCP_TOOLS.length });
       return rpcSuccess(id, { tools: MCP_TOOLS });
 
     case 'tools/call': {
@@ -145,6 +148,7 @@ async function handleJsonRpcMessage(
       if (!toolName) {
         return rpcError(id, -32602, 'Invalid params: tool "name" is required.');
       }
+      console.log('[mcp] rpc', { method: 'tools/call', toolName });
 
       try {
         const result = await executeMcpTool(toolName, params?.arguments ?? {}, session);
@@ -206,10 +210,11 @@ export async function handleMcpEndpoint(request: Request, env: McpEnv): Promise<
 
   const auth = await authenticateMcpRequest(request, env);
   if (!auth.ok) {
+    const hasAuth = Boolean(request.headers.get('Authorization'));
+    console.log('[mcp] auth_failed', { status: auth.status, error: auth.error, hasAuth });
     let headers: Record<string, string> | undefined;
     if (auth.status === 401) {
       const origin = new URL(request.url).origin;
-      const hasAuth = Boolean(request.headers.get('Authorization'));
       const wwwAuth =
         `Bearer realm="zwift-victims-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:read"` +
         (hasAuth ? ', error="invalid_token"' : '');

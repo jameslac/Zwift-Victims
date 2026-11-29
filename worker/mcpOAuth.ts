@@ -532,6 +532,7 @@ export async function handleOAuthRegister(request: Request, env: McpEnv): Promis
   await kv.put(clientKvKey(clientId), JSON.stringify(record), {
     expirationTtl: OAUTH_CLIENT_TTL_SEC,
   });
+  console.log('[oauth] register', { status: 201, authMethod, redirectCount: validatedUris.length });
 
   return oauthJsonResponse(
     {
@@ -733,6 +734,7 @@ export async function handleOAuthApproveApi(request: Request, env: McpEnv): Prom
   await kv.put(codeKvKey(codeId), JSON.stringify(storedCode), {
     expirationTtl: OAUTH_CODE_TTL_SEC,
   });
+  console.log('[oauth] approve', { status: 200, isCimd: client.isCimd });
 
   const redirectUrl = new URL(parsed.params.redirectUri);
   redirectUrl.searchParams.set('code', `zv_code_${codeId}.${codeSecret}`);
@@ -949,6 +951,13 @@ export async function handleOAuthToken(request: Request, env: McpEnv): Promise<R
     });
 
     if (!minted.ok) {
+      console.log('[oauth] token', {
+        status: minted.status,
+        grantType,
+        isCimd: client.isCimd,
+        authMethod: client.tokenEndpointAuthMethod,
+        error: minted.error,
+      });
       return oauthError(
         minted.error === 'token_limit_reached' ? 'access_denied' : minted.error,
         minted.message,
@@ -956,6 +965,12 @@ export async function handleOAuthToken(request: Request, env: McpEnv): Promise<R
       );
     }
 
+    console.log('[oauth] token', {
+      status: 200,
+      grantType,
+      isCimd: client.isCimd,
+      authMethod: client.tokenEndpointAuthMethod,
+    });
     return oauthJsonResponse({
       access_token: minted.accessToken,
       token_type: 'Bearer',
@@ -979,9 +994,22 @@ export async function handleOAuthToken(request: Request, env: McpEnv): Promise<R
     });
 
     if (!rotated.ok) {
+      console.log('[oauth] token', {
+        status: 400,
+        grantType,
+        isCimd: client.isCimd,
+        authMethod: client.tokenEndpointAuthMethod,
+        error: rotated.error,
+      });
       return oauthError(rotated.error, rotated.message, 400);
     }
 
+    console.log('[oauth] token', {
+      status: 200,
+      grantType,
+      isCimd: client.isCimd,
+      authMethod: client.tokenEndpointAuthMethod,
+    });
     return oauthJsonResponse({
       access_token: rotated.accessToken,
       token_type: 'Bearer',
@@ -1004,8 +1032,10 @@ export async function handleOAuthRevoke(request: Request, env: McpEnv): Promise<
   }
 
   const params = await parseTokenRequestParams(request);
-  if (params && typeof params.token === 'string' && params.token.trim()) {
-    await revokeMcpTokenByValue(env, params.token);
+  const hasToken = Boolean(params && typeof params.token === 'string' && params.token.trim());
+  if (hasToken) {
+    await revokeMcpTokenByValue(env, params!.token as string);
   }
+  console.log('[oauth] revoke', { status: 200, hasToken });
   return oauthJsonResponse({});
 }
