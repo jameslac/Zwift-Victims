@@ -6,6 +6,10 @@ Always `git fetch origin` first and create new feature branches directly off `or
 changes from a previously checked-out branch—reset/force-checkout cleanly onto `origin/main`
 (unless continuing an existing remote branch for the same ticket).
 
+Always commit completed code/doc changes on the feature branch, verify (`npm run lint && npm run build`,
+plus `npm run test:mcp` if relevant), push the branch to `origin`, open a pull request against `main`
+via `gh pr create`, and send the PR URL to the user (unless the user explicitly asks to keep changes local).
+
 ## Architecture changes → GitHub check decision
 Whenever we make an architecture change (new framework/runtime, new Worker binding, new API surface,
 new data store, build/deploy change, etc.), **explicitly decide whether a new GitHub check/validator

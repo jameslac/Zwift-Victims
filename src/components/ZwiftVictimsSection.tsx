@@ -122,6 +122,7 @@ function VictimRow({
         (!r.friendUsedTruePlace && r.friendPlace != null),
     ),
   );
+  const hasTimeFallback = Boolean(summary?.races.some((r) => r.usedTimeFallback));
 
   return (
     <article className="rounded-2xl bg-slate-950/75 border border-slate-800 hover:border-slate-700/90 transition-colors overflow-hidden">
@@ -456,6 +457,13 @@ function VictimRow({
                 <p className="text-[11px] text-slate-500">
                   * Uses ZwiftPower placing where ZwiftRacing.app data is unavailable (&gt;90 days or
                   unscored).
+                </p>
+              )}
+
+              {hasTimeFallback && (
+                <p className="text-[11px] text-slate-500">
+                  Finish time is shown where category placing is unavailable (e.g., ZwiftPower
+                  group-ride-tagged TTTs).
                 </p>
               )}
             </>

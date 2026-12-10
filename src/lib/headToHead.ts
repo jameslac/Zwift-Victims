@@ -14,6 +14,7 @@ export interface HeadToHeadRace {
   category?: string;
   profileUsedTruePlace: boolean;
   friendUsedTruePlace: boolean;
+  usedTimeFallback?: boolean;
 }
 
 export interface HeadToHeadSummary {
@@ -42,8 +43,22 @@ export function isDqOrDnf(race: MergedRace): boolean {
   return false;
 }
 
+function positiveNum(value: unknown): number | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : undefined;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isFinite(num) && num > 0 ? num : undefined;
+  }
+  return undefined;
+}
+
 function validPlace(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  return positiveNum(value);
 }
 
 function buildResolved(place: number | undefined, usedTruePlace: boolean): ResolvedPlacement {
@@ -60,7 +75,10 @@ function resolveSinglePlacement(race: MergedRace): ResolvedPlacement {
   const zpPlace = validPlace(race.zpPlace);
   if (zpPlace != null) return buildResolved(zpPlace, false);
 
-  return buildResolved(validPlace(race.zp?.pos), false);
+  const zpPos = validPlace(race.zp?.pos);
+  if (zpPos != null) return buildResolved(zpPos, false);
+
+  return buildResolved(validPlace(race.zp?.display_pos), false);
 }
 
 function resolvePairPlacements(
@@ -85,6 +103,12 @@ function resolvePairPlacements(
     return { profile: buildResolved(pPos, false), friend: buildResolved(fPos, false) };
   }
 
+  const pDisp = validPlace(profileRace.zp?.display_pos);
+  const fDisp = validPlace(friendRace.zp?.display_pos);
+  if (pDisp != null && fDisp != null) {
+    return { profile: buildResolved(pDisp, false), friend: buildResolved(fDisp, false) };
+  }
+
   return {
     profile: resolveSinglePlacement(profileRace),
     friend: resolveSinglePlacement(friendRace),
@@ -92,15 +116,41 @@ function resolvePairPlacements(
 }
 
 function extractRaceTimeSec(race: MergedRace): number | undefined {
-  const rawZpTime = Array.isArray(race.zp?.time) ? race.zp.time[0] : race.zp?.time;
-  if (typeof rawZpTime === 'number' && Number.isFinite(rawZpTime) && rawZpTime > 0) {
-    return rawZpTime;
+  return positiveNum(race.zp?.time) ?? positiveNum(race.zr?.race?.time);
+}
+
+function resolvePairRaceTimes(
+  profileRace: MergedRace,
+  friendRace: MergedRace,
+): { profileTime: number; friendTime: number } | null {
+  const profileTime = extractRaceTimeSec(profileRace);
+  const friendTime = extractRaceTimeSec(friendRace);
+  if (profileTime != null && friendTime != null) {
+    return { profileTime, friendTime };
   }
-  const zrTime = race.zr?.race?.time;
-  if (typeof zrTime === 'number' && Number.isFinite(zrTime) && zrTime > 0) {
-    return zrTime;
+
+  const profileGun = positiveNum(profileRace.zp?.time_gun);
+  const friendGun = positiveNum(friendRace.zp?.time_gun);
+  if (profileGun != null && friendGun != null) {
+    return { profileTime: profileGun, friendTime: friendGun };
   }
-  return undefined;
+
+  return null;
+}
+
+function formatCompactRaceTime(sec: number, showTenths = false): string {
+  const roundedTenths = showTenths ? Math.round(sec * 10) : Math.round(sec) * 10;
+  const whole = Math.floor(roundedTenths / 10);
+  const tenths = roundedTenths % 10;
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const seconds = whole % 60;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const base =
+    hours > 0
+      ? `${hours}:${pad2(minutes)}:${pad2(seconds)}`
+      : `${minutes}:${pad2(seconds)}`;
+  return showTenths ? `${base}.${tenths}` : base;
 }
 
 function compareRaceTimes(profileRace: MergedRace, friendRace: MergedRace): HeadToHeadOutcome | null {
@@ -156,7 +206,7 @@ export function isTeamEvent(race: MergedRace): boolean {
 
   if (titles.some((t) => TEAM_TITLE_RE.test(t))) return true;
   if (TEAM_TYPE_RE.test(subType) || TEAM_TYPE_RE.test(eventType)) return true;
-  if (/\b(TYPE_TTT|TYPE_TEAM)\b/i.test(zpTags)) return true;
+  if (/\b(TYPE_TTT|TYPE_TEAM|TYPE_TEAM_TIME_TRIAL)\b/i.test(zpTags)) return true;
 
   return false;
 }
@@ -167,8 +217,8 @@ function normalizeTeamValue(value: string | undefined): string {
 
 export function isSharedTeamTimeTrial(profileRace: MergedRace, friendRace: MergedRace): boolean {
   const hasTypeTt =
-    /\bTYPE_TT\b/i.test(profileRace.zp?.f_t ?? '') ||
-    /\bTYPE_TT\b/i.test(friendRace.zp?.f_t ?? '');
+    /\b(TYPE_TT|TYPE_TIME_TRIAL)\b/i.test(profileRace.zp?.f_t ?? '') ||
+    /\b(TYPE_TT|TYPE_TIME_TRIAL)\b/i.test(friendRace.zp?.f_t ?? '');
   if (!hasTypeTt) return false;
   if (isExplicitIndividualTimeTrial(profileRace) || isExplicitIndividualTimeTrial(friendRace)) {
     return false;
@@ -262,31 +312,64 @@ export function computeHeadToHead(
       profileRace,
       friendRace,
     );
-    if (profilePlacement.place == null || friendPlacement.place == null) continue;
-
-    const outcome = determineOutcome(
-      profileRace,
-      { ...profilePlacement, place: profilePlacement.place },
-      friendRace,
-      { ...friendPlacement, place: friendPlacement.place },
-    );
     const title =
       profileRace.title && profileRace.title !== 'Untitled race'
         ? profileRace.title
         : friendRace.title || 'Untitled race';
+    const category = profileRace.zp?.category ?? profileRace.zr?.event?.subgroupId;
+    const date = profileRace.date ?? friendRace.date;
+
+    if (profilePlacement.place != null && friendPlacement.place != null) {
+      const outcome = determineOutcome(
+        profileRace,
+        { ...profilePlacement, place: profilePlacement.place },
+        friendRace,
+        { ...friendPlacement, place: friendPlacement.place },
+      );
+
+      matched.push({
+        eventId,
+        date,
+        title,
+        profilePlace: profilePlacement.place,
+        friendPlace: friendPlacement.place,
+        profileStatus: profilePlacement.status,
+        friendStatus: friendPlacement.status,
+        outcome,
+        category,
+        profileUsedTruePlace: profilePlacement.usedTruePlace,
+        friendUsedTruePlace: friendPlacement.usedTruePlace,
+        usedTimeFallback: false,
+      });
+      continue;
+    }
+
+    const pairTimes = resolvePairRaceTimes(profileRace, friendRace);
+    if (!pairTimes) continue;
+
+    const outcome: HeadToHeadOutcome =
+      pairTimes.profileTime < pairTimes.friendTime
+        ? 'win'
+        : pairTimes.profileTime > pairTimes.friendTime
+          ? 'loss'
+          : 'tie';
+    const showTenths =
+      pairTimes.profileTime !== pairTimes.friendTime &&
+      Math.round(pairTimes.profileTime) === Math.round(pairTimes.friendTime);
 
     matched.push({
       eventId,
-      date: profileRace.date ?? friendRace.date,
+      date,
       title,
-      profilePlace: profilePlacement.place,
-      friendPlace: friendPlacement.place,
-      profileStatus: profilePlacement.status,
-      friendStatus: friendPlacement.status,
+      profilePlace: undefined,
+      friendPlace: undefined,
+      profileStatus: formatCompactRaceTime(pairTimes.profileTime, showTenths),
+      friendStatus: formatCompactRaceTime(pairTimes.friendTime, showTenths),
       outcome,
-      category: profileRace.zp?.category ?? profileRace.zr?.event?.subgroupId,
-      profileUsedTruePlace: profilePlacement.usedTruePlace,
-      friendUsedTruePlace: friendPlacement.usedTruePlace,
+      category,
+      profileUsedTruePlace: false,
+      friendUsedTruePlace: false,
+      usedTimeFallback: true,
     });
   }
 

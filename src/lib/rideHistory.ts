@@ -513,13 +513,33 @@ function assignActivityIds(races: MergedRace[], activities: ZwiftActivity[]): Se
   return usedActivityIds;
 }
 
+const EXPLICIT_TTT_TITLE_RE = /\b(TTT|Team\s+Time\s+Trial)\b/i;
+const NON_COMPETITIVE_RIDE_TITLE_RE =
+  /\b(recon|practice|warm[\s-]?up|cool[\s-]?down|social|coffee|recovery|group\s+ride)\b/i;
+const ZP_RACE_TAG_RE = /\b(TYPE_RACE|TYPE_TT|TYPE_TTT|TYPE_TIME_TRIAL|TYPE_TEAM_TIME_TRIAL)\b/i;
+const ZR_RACE_TYPE_RE = /\b(race|tt|ttt|time\s*trial)\b/i;
+const ZR_RACE_SUBTYPE_RE =
+  /\b(ttt|itt|team\s*time\s*trial|individual\s*time\s*trial|time\s*trial)\b/i;
+
 export function isRaceEntry(zp?: ZwiftPowerRaceEntry, zr?: ZwiftRacingRaceEntry): boolean {
-  if (typeof zr?.event?.type === 'string' && zr.event.type.trim() !== '') {
-    return /\b(race|tt|time\s*trial)\b/i.test(zr.event.type);
+  const zpTags = typeof zp?.f_t === 'string' ? zp.f_t.trim() : '';
+  const zrType = typeof zr?.event?.type === 'string' ? zr.event.type.trim() : '';
+  const zrSubType = typeof zr?.event?.subType === 'string' ? zr.event.subType.trim() : '';
+
+  if (/\b(TYPE_WORKOUT|TYPE_RUN)\b/i.test(zpTags) || /\b(workout|run)\b/i.test(zrType)) {
+    return false;
   }
-  if (typeof zp?.f_t === 'string' && zp.f_t.trim() !== '') {
-    return /\b(TYPE_RACE|TYPE_TT)\b/i.test(zp.f_t);
+
+  if (zrType && ZR_RACE_TYPE_RE.test(zrType)) return true;
+  if (zrSubType && ZR_RACE_SUBTYPE_RE.test(zrSubType)) return true;
+  if (zpTags && ZP_RACE_TAG_RE.test(zpTags)) return true;
+
+  const title = decodeHtmlEntities(`${zp?.event_title ?? ''} ${zr?.event?.title ?? ''}`).trim();
+  if (title && EXPLICIT_TTT_TITLE_RE.test(title) && !NON_COMPETITIVE_RIDE_TITLE_RE.test(title)) {
+    return true;
   }
+
+  if (zrType || zpTags) return false;
   return true;
 }
 
@@ -584,12 +604,15 @@ export function classifyActivity(
     }
 
     if (isRaceEntry(zp, zr)) {
-      const title = `${zp?.event_title ?? ''} ${zr?.event?.title ?? ''}`;
+      const title = decodeHtmlEntities(`${zp?.event_title ?? ''} ${zr?.event?.title ?? ''}`);
       const typeHints = `${zr?.event?.subType ?? ''} ${zr?.event?.type ?? ''} ${zp?.f_t ?? ''}`;
-      if (/\bttt\b/i.test(zr?.event?.subType ?? '') || /\b(TTT|Team\s+Time\s+Trial)\b/i.test(title)) {
+      if (
+        /\b(ttt|TYPE_TTT|TYPE_TEAM_TIME_TRIAL)\b/i.test(typeHints) ||
+        EXPLICIT_TTT_TITLE_RE.test(title)
+      ) {
         return { activityType: 'race', activityTypeLabel: 'TTT' };
       }
-      if (/\b(itt|time\s*trial|TYPE_TT)\b/i.test(`${typeHints} ${title}`)) {
+      if (/\b(itt|time\s*trial|TYPE_TT|TYPE_TIME_TRIAL)\b/i.test(`${typeHints} ${title}`)) {
         return { activityType: 'race', activityTypeLabel: 'Time Trial' };
       }
       return { activityType: 'race', activityTypeLabel: 'Race' };
@@ -726,7 +749,8 @@ function build(
 ): MergedRace {
   const truePlace = zr?.place?.positionInCategory;
   const fieldSize = zr?.place?.penTotal;
-  const zpPlace = typeof zp?.position_in_cat === 'number' ? zp.position_in_cat : undefined;
+  const rawZpPlace = zpNum(zp?.position_in_cat);
+  const zpPlace = rawZpPlace != null && rawZpPlace > 0 ? rawZpPlace : undefined;
   const placeInflation =
     truePlace != null && zpPlace != null ? truePlace - zpPlace : undefined;
   const { activityType, activityTypeLabel } = classifyActivity(zp, zr);
