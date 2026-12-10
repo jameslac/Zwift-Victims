@@ -185,17 +185,11 @@ export interface HeadToHeadOptions {
 const TEAM_TITLE_RE =
   /\b(TTT|WTRL|ZRL|Zwift\s+Racing\s+League|Team\s+Time\s+Trial|Club\s+Ladder|Team\s+Race|Team\s+Series)\b/i;
 const TEAM_TYPE_RE = /\b(ttt|team\s*time\s*trial|team)\b/i;
-const EXPLICIT_ITT_RE = /\b(itt|individual\s+time\s+trial)\b/i;
 
 function getRaceTitles(race: MergedRace): string[] {
   return [race.title, race.zp?.event_title, race.zr?.event?.title].filter(
     (t): t is string => typeof t === 'string' && t.trim() !== '',
   );
-}
-
-function isExplicitIndividualTimeTrial(race: MergedRace): boolean {
-  const subType = race.zr?.event?.subType ?? '';
-  return EXPLICIT_ITT_RE.test(subType) || getRaceTitles(race).some((t) => EXPLICIT_ITT_RE.test(t));
 }
 
 export function isTeamEvent(race: MergedRace): boolean {
@@ -207,34 +201,6 @@ export function isTeamEvent(race: MergedRace): boolean {
   if (titles.some((t) => TEAM_TITLE_RE.test(t))) return true;
   if (TEAM_TYPE_RE.test(subType) || TEAM_TYPE_RE.test(eventType)) return true;
   if (/\b(TYPE_TTT|TYPE_TEAM|TYPE_TEAM_TIME_TRIAL)\b/i.test(zpTags)) return true;
-
-  return false;
-}
-
-function normalizeTeamValue(value: string | undefined): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
-}
-
-export function isSharedTeamTimeTrial(profileRace: MergedRace, friendRace: MergedRace): boolean {
-  const hasTypeTt =
-    /\b(TYPE_TT|TYPE_TIME_TRIAL)\b/i.test(profileRace.zp?.f_t ?? '') ||
-    /\b(TYPE_TT|TYPE_TIME_TRIAL)\b/i.test(friendRace.zp?.f_t ?? '');
-  if (!hasTypeTt) return false;
-  if (isExplicitIndividualTimeTrial(profileRace) || isExplicitIndividualTimeTrial(friendRace)) {
-    return false;
-  }
-
-  const profileTid = normalizeTeamValue(profileRace.zp?.tid);
-  const friendTid = normalizeTeamValue(friendRace.zp?.tid);
-  if (profileTid && friendTid) {
-    return profileTid === friendTid;
-  }
-
-  const profileTname = normalizeTeamValue(profileRace.zp?.tname);
-  const friendTname = normalizeTeamValue(friendRace.zp?.tname);
-  if (profileTname && friendTname) {
-    return profileTname === friendTname;
-  }
 
   return false;
 }
@@ -297,12 +263,7 @@ export function computeHeadToHead(
     if (!friendRace) continue;
     seenEventIds.add(eventId);
 
-    if (
-      !includeTeamEvents &&
-      (isTeamEvent(profileRace) ||
-        isTeamEvent(friendRace) ||
-        isSharedTeamTimeTrial(profileRace, friendRace))
-    ) {
+    if (!includeTeamEvents && (isTeamEvent(profileRace) || isTeamEvent(friendRace))) {
       continue;
     }
     if (!isSameCategory(profileRace, friendRace)) continue;
