@@ -95,6 +95,27 @@ function asNumericIdString(val: unknown): string | undefined {
   return undefined;
 }
 
+function positiveZpValue(val: unknown): number | undefined {
+  const n = zpNum(val);
+  return n != null && n > 0 ? n : undefined;
+}
+
+function resolveFallbackWeightGrams(
+  zpEntry: ZwiftPowerRaceEntry | undefined,
+  zrRaceWeightKg: number | undefined,
+  zrEventWeightKg: number | undefined,
+  coreWeightGrams: number | undefined,
+  profileWeightGrams: number | undefined,
+): number | undefined {
+  const zpKg = positiveZpValue(zpEntry?.weight);
+  if (zpKg !== undefined) return Math.round(zpKg * 1000);
+  if (zrRaceWeightKg != null && zrRaceWeightKg > 0) return Math.round(zrRaceWeightKg * 1000);
+  if (zrEventWeightKg != null && zrEventWeightKg > 0) return Math.round(zrEventWeightKg * 1000);
+  if (coreWeightGrams != null && coreWeightGrams > 0) return Math.round(coreWeightGrams);
+  if (profileWeightGrams != null && profileWeightGrams > 0) return Math.round(profileWeightGrams);
+  return undefined;
+}
+
 export default function RaceDetailPage() {
   const { loading: authLoading, profile, logout, getAccessToken } = useAuth();
   const { riderId: riderIdParam, eventId } = useParams<{ riderId?: string; eventId?: string }>();
@@ -477,15 +498,13 @@ export default function RaceDetailPage() {
     activityDetailState?.status === 'loaded' ? activityDetailState.data : undefined;
   const selectedSubgroup = publicEvent?.eventSubgroups?.find((sg) => sg.id === selectedSubgroupId);
 
-  const raceWeightGrams =
-    zpNum(bestZpEntry?.weight) != null
-      ? zpNum(bestZpEntry?.weight)! * 1000
-      : zrEntry?.race?.weight != null
-        ? zrEntry.race.weight * 1000
-        : zrEventRider?.weight != null
-          ? zrEventRider.weight * 1000
-          : myCoreEntry?.profileData?.weightInGrams;
-  const raceWeightKg = raceWeightGrams != null ? raceWeightGrams / 1000 : undefined;
+  const fallbackWeightGrams = resolveFallbackWeightGrams(
+    bestZpEntry,
+    zrEntry?.race?.weight,
+    zrEventRider?.weight,
+    myCoreEntry?.profileData?.weightInGrams,
+    targetProfile?.weight,
+  );
 
   const eventDistanceMeters = useMemo(() => {
     if (bestZpEntry?.distance != null) return bestZpEntry.distance * 1000;
@@ -590,6 +609,8 @@ export default function RaceDetailPage() {
         riderProfiles: effectiveRiderProfiles,
         eventDistanceMeters,
         targetActivityDetail: activityDetail,
+        targetZpEntry: bestZpEntry,
+        targetZrEntry: zrEntry,
       }),
     [
       activePen,
@@ -605,10 +626,23 @@ export default function RaceDetailPage() {
       effectiveRiderProfiles,
       eventDistanceMeters,
       activityDetail,
+      bestZpEntry,
+      zrEntry,
     ],
   );
 
-  // Wait for ZwiftPower results to settle, then look up Zwift Core profiles only for visible-page riders still missing a category.
+  const myStandingRow = useMemo(
+    () =>
+      targetRiderId !== null
+        ? combinedRows.find((r) => r.riderId === targetRiderId)
+        : undefined,
+    [combinedRows, targetRiderId],
+  );
+  const raceWeightGrams = myStandingRow?.weightGrams ?? fallbackWeightGrams;
+  const raceWeightKg =
+    raceWeightGrams != null && raceWeightGrams > 0 ? raceWeightGrams / 1000 : undefined;
+
+  // Wait for ZwiftPower results to settle, then look up Zwift Core profiles only for visible-page riders still missing category or weight.
   useEffect(() => {
     if (
       !raceKey ||
@@ -789,13 +823,16 @@ export default function RaceDetailPage() {
     bestVerifiedPlace != null && zpPlace != null ? bestVerifiedPlace - zpPlace : undefined;
 
   const timeSec =
-    zpNum(bestZpEntry?.time) ??
-    zrEntry?.race?.time ??
-    zrEventRider?.time ??
-    (myCoreEntry?.activityData?.durationInMilliseconds != null
+    myStandingRow?.timeSec ??
+    (myCoreEntry?.activityData?.durationInMilliseconds != null &&
+    myCoreEntry.activityData.durationInMilliseconds > 0
       ? myCoreEntry.activityData.durationInMilliseconds / 1000
-      : undefined);
-  const gapSec = bestZpEntry?.gap ?? zrEntry?.race?.gap ?? zrEventRider?.gap;
+      : undefined) ??
+    positiveZpValue(bestZpEntry?.time) ??
+    (zrEntry?.race?.time != null && zrEntry.race.time > 0 ? zrEntry.race.time : undefined) ??
+    (zrEventRider?.time != null && zrEventRider.time > 0 ? zrEventRider.time : undefined);
+  const gapSec =
+    myStandingRow?.gapSec ?? zrEntry?.race?.gap ?? zrEventRider?.gap ?? bestZpEntry?.gap;
   const elevationMeters =
     zrEntry?.event?.elevation ??
     zrEvent?.elevation ??
@@ -804,37 +841,49 @@ export default function RaceDetailPage() {
       : matchedActivity?.totalElevation);
 
   const avgPower =
-    zpVal(bestZpEntry?.avg_power) ??
-    (myCoreEntry?.sensorData?.avgWatts != null
+    myStandingRow?.avgWatts ??
+    positiveZpValue(bestZpEntry?.avg_power) ??
+    (myCoreEntry?.sensorData?.avgWatts != null && myCoreEntry.sensorData.avgWatts > 0
       ? Math.round(myCoreEntry.sensorData.avgWatts)
-      : zrEventRider?.wkgAvg != null && raceWeightKg
+      : zrEventRider?.wkgAvg != null && zrEventRider.wkgAvg > 0 && raceWeightKg
         ? Math.round(zrEventRider.wkgAvg * raceWeightKg)
         : undefined);
   const np =
-    zpVal(bestZpEntry?.np) ??
-    (zrEventRider?.np != null && zrEventRider.np > 0 ? Math.round(zrEventRider.np) : undefined);
+    myStandingRow?.np ??
+    positiveZpValue(bestZpEntry?.np) ??
+    (zrEventRider?.np != null && zrEventRider.np > 0 ? Math.round(zrEventRider.np) : undefined) ??
+    (activityDetail?.normalizedPower != null && activityDetail.normalizedPower > 0
+      ? Math.round(activityDetail.normalizedPower)
+      : undefined);
   const maxWatts =
-    activityDetail?.maxWatts != null
+    activityDetail?.maxWatts != null && activityDetail.maxWatts > 0
       ? Math.round(activityDetail.maxWatts)
-      : matchedActivity?.maxWatts != null
+      : matchedActivity?.maxWatts != null && matchedActivity.maxWatts > 0
         ? Math.round(matchedActivity.maxWatts)
         : undefined;
+  const fallbackZpWkg = positiveZpValue(bestZpEntry?.avg_wkg);
   const avgWkg =
-    zpVal(bestZpEntry?.avg_wkg) ??
-    (zrEntry?.race?.wkgAvg != null
+    (myStandingRow?.avgWkg != null ? myStandingRow.avgWkg.toFixed(2) : undefined) ??
+    (avgPower != null && Number(avgPower) > 0 && raceWeightKg
+      ? (Number(avgPower) / raceWeightKg).toFixed(2)
+      : undefined) ??
+    (zrEntry?.race?.wkgAvg != null && zrEntry.race.wkgAvg > 0
       ? zrEntry.race.wkgAvg.toFixed(2)
-      : zrEventRider?.wkgAvg != null
+      : zrEventRider?.wkgAvg != null && zrEventRider.wkgAvg > 0
         ? zrEventRider.wkgAvg.toFixed(2)
         : undefined) ??
-    (myCoreEntry?.sensorData?.avgWatts != null && myCoreEntry?.profileData?.weightInGrams
-      ? (myCoreEntry.sensorData.avgWatts / (myCoreEntry.profileData.weightInGrams / 1000)).toFixed(2)
+    (fallbackZpWkg != null ? fallbackZpWkg.toFixed(2) : undefined);
+  const raceFtp =
+    positiveZpValue(bestZpEntry?.wftp) ??
+    positiveZpValue(bestZpEntry?.ftp) ??
+    (activityDetail?.profileFtp != null && activityDetail.profileFtp > 0
+      ? activityDetail.profileFtp
       : undefined);
-  const raceFtp = zpVal(bestZpEntry?.wftp) ?? bestZpEntry?.ftp ?? activityDetail?.profileFtp;
   const calories = myCoreEntry?.activityData?.calories ?? matchedActivity?.calories;
   const movingTimeMs = matchedActivity?.movingTimeInMs;
 
-  const avgPowerNum = avgPower !== undefined && avgPower !== '' ? Number(avgPower) : undefined;
-  const npNum = np !== undefined && np !== '' ? Number(np) : undefined;
+  const avgPowerNum = avgPower;
+  const npNum = np;
   const avgNpText =
     avgPowerNum != null && Number.isFinite(avgPowerNum) && npNum != null && Number.isFinite(npNum)
       ? `${Math.round(avgPowerNum)} / ${Math.round(npNum)} W`
@@ -900,15 +949,31 @@ export default function RaceDetailPage() {
     : undefined;
 
   const avgHrVal =
-    zpNum(bestZpEntry?.avg_hr) ??
-    activityDetail?.avgHeartRate ??
-    matchedActivity?.avgHeartRate ??
-    myCoreEntry?.sensorData?.heartRateData?.avgHeartRate;
+    myStandingRow?.avgHr ??
+    positiveZpValue(bestZpEntry?.avg_hr) ??
+    (activityDetail?.avgHeartRate != null && activityDetail.avgHeartRate > 0
+      ? activityDetail.avgHeartRate
+      : undefined) ??
+    (matchedActivity?.avgHeartRate != null && matchedActivity.avgHeartRate > 0
+      ? matchedActivity.avgHeartRate
+      : undefined) ??
+    (myCoreEntry?.sensorData?.heartRateData?.avgHeartRate != null &&
+    myCoreEntry.sensorData.heartRateData.avgHeartRate > 0
+      ? myCoreEntry.sensorData.heartRateData.avgHeartRate
+      : undefined);
   const maxHrVal =
-    zpNum(bestZpEntry?.max_hr) ??
-    activityDetail?.maxHeartRate ??
-    matchedActivity?.maxHeartRate ??
-    myCoreEntry?.sensorData?.heartRateData?.maxHeartRate;
+    myStandingRow?.maxHr ??
+    positiveZpValue(bestZpEntry?.max_hr) ??
+    (activityDetail?.maxHeartRate != null && activityDetail.maxHeartRate > 0
+      ? activityDetail.maxHeartRate
+      : undefined) ??
+    (matchedActivity?.maxHeartRate != null && matchedActivity.maxHeartRate > 0
+      ? matchedActivity.maxHeartRate
+      : undefined) ??
+    (myCoreEntry?.sensorData?.heartRateData?.maxHeartRate != null &&
+    myCoreEntry.sensorData.heartRateData.maxHeartRate > 0
+      ? myCoreEntry.sensorData.heartRateData.maxHeartRate
+      : undefined);
   const raceFtpNum = raceFtp !== undefined ? Number(raceFtp) : undefined;
   const avgWkgNum = avgWkg !== undefined ? Number(avgWkg) : undefined;
   const exportRider: ActivityExportRiderContext = {
@@ -1024,7 +1089,7 @@ export default function RaceDetailPage() {
                   {bestZpEntry.penalty}
                 </span>
               )}
-            {bestZpEntry?.upg === 1 && (
+            {bestZpEntry?.upg === 1 && bestZpEntry?.penalty?.trim().toUpperCase() !== 'UPG' && (
               <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-xs font-semibold text-amber-300">
                 UPG
               </span>

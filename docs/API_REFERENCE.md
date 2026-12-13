@@ -105,7 +105,7 @@ All 7 tools declare `annotations: { readOnlyHint: true, destructiveHint: false, 
 | `get_activity_detail` | `activityId` (required numeric string) | Ownership verified against `session.riderId` | Zwift Core `/api/activities/{id}` + ZP/ZR match |
 | `get_activity_stream` | `activityId` (required), `resample?`, `fields?`, `startSec?`, `endSec?`, `maxRows?`, `format?` (`csv` \| `json`) | `resample: 5`s (`1–60`), `maxRows: 720` (hard cap `2000`), `12 MB` FIT cap | Worker FIT decode (`@garmin/fitsdk`) with `fitnessData` JSON fallback (`telemetryCore.ts`) |
 | `get_power_curve` | `range?` (`all`, `all_time`, `90d`, `race_best`) | `range: "all"` | Zwift Core `/api/power-curve/power-profile` + ZP + ZR (`buildPowerBests`) |
-| `get_race_results` | `eventId` (required), `category?`, `limit?`, `offset?` | Auto-selects user's pen; `limit: 50` (max `100`) | Zwift Core `/api/race-results/entries` + `/api/public/events/{id}` + ZR + ZP (`mergePenStandings`) |
+| `get_race_results` | `eventId` (required), `category?`, `limit?`, `offset?` | Auto-selects user's pen; `limit: 50` (max `100`); includes canonical `weightKg`/`weightSource` and leader-relative `gapSec` | Zwift Core `/api/race-results/entries` + `/api/public/events/{id}` + ZR + ZP (`mergePenStandings`) |
 | `get_rankings` | `jersey?` (`all`, `gc`, `sprint`, `climb`, `tt`), `includeBreakdown?` | `jersey: "all"`, top 10 counted races per jersey when breakdown requested | ZwiftRacing.app `/riders/{id}/rankings` SSR (`extractZwiftRacingRiderRankings`) |
 | `get_intervals` | `activityId` (required), `mode?` (`auto`, `laps`, `efforts`), `minEffortSec?` | `mode: "auto"`, `minEffortSec: 30`, top 30 detected intervals | FIT `lapMesgs` + 10s rolling power effort detection (`telemetryCore.ts`) |
 

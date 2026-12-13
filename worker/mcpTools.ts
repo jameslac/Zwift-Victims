@@ -1169,6 +1169,8 @@ async function handleGetRaceResults(args: Record<string, unknown>, session: McpS
     veloDelta: row.veloDelta !== undefined ? roundTo(row.veloDelta, 1) : null,
     expectedPosition: row.expectedPosition !== undefined ? roundTo(row.expectedPosition, 1) : null,
     phenotype: row.phenotype ?? null,
+    weightKg: row.weightGrams !== undefined ? roundTo(row.weightGrams / 1000, 1) : null,
+    weightSource: row.weightSource ?? null,
     timeSec: row.timeSec !== undefined ? roundTo(row.timeSec, 1) : null,
     gapSec: row.gapSec !== undefined ? roundTo(row.gapSec, 1) : null,
     avgWatts: row.avgWatts ?? null,

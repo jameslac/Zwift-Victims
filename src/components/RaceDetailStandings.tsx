@@ -268,7 +268,12 @@ export default function RaceDetailStandings({
   const visibleCandidateKey = useMemo(() => {
     const ids: number[] = [];
     for (const row of pagedRows) {
-      if (row.riderId > 0 && row.categorySource !== 'zp' && row.categorySource !== 'core') {
+      const needsCategory =
+        row.categorySource !== 'zp' &&
+        row.categorySource !== 'core' &&
+        row.categorySource !== 'profile';
+      const needsWeight = row.weightGrams == null;
+      if (row.riderId > 0 && (needsCategory || needsWeight)) {
         ids.push(row.riderId);
       }
     }
@@ -440,7 +445,7 @@ export default function RaceDetailStandings({
           {(
             [
               { id: 'all', label: `All (${combinedRows.length})`, show: true },
-              { id: 'zp', label: `ZwiftPower (${zpCount})`, show: zpViewLoaded },
+              { id: 'zp', label: `ZwiftPower (${zpCount})`, show: zpViewLoaded && zpCount > 0 },
               { id: 'hidden', label: `Hidden on ZP (${hiddenCount})`, show: hiddenCount > 0 },
               { id: 'tracked', label: `Rider & Favorites (${trackedCount})`, show: trackedCount > 0 },
             ] as const
@@ -665,7 +670,18 @@ export default function RaceDetailStandings({
 
                 return (
                   <tr key={row.key} className={rowBg}>
-                    <td className="py-2 pl-2.5 pr-3 font-semibold whitespace-nowrap">
+                    <td
+                      className="py-2 pl-2.5 pr-3 font-semibold whitespace-nowrap"
+                      title={
+                        !row.didNotFinish &&
+                        !row.disqualified &&
+                        row.rank != null &&
+                        row.zpPlace != null &&
+                        row.zpPlace !== row.rank
+                          ? `True pen rank #${row.rank} (ZwiftPower filtered #${row.zpPlace})`
+                          : undefined
+                      }
+                    >
                       {rankDisplay}
                     </td>
 
@@ -899,7 +915,14 @@ export default function RaceDetailStandings({
                     )}
 
                     {columns.weight && (
-                      <td className="py-2 pr-3 whitespace-nowrap">
+                      <td
+                        className="py-2 pr-3 whitespace-nowrap"
+                        title={
+                          row.weightGrams != null && row.weightSource === 'profile'
+                            ? 'Current Zwift profile weight (race-time weight unavailable)'
+                            : undefined
+                        }
+                      >
                         {formatWeight(row.weightGrams, units)}
                       </td>
                     )}
@@ -920,7 +943,7 @@ export default function RaceDetailStandings({
                               {row.penalty}
                             </span>
                           )}
-                          {row.upg && (
+                          {row.upg && row.penalty?.trim().toUpperCase() !== 'UPG' && (
                             <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                               UPG
                             </span>
@@ -964,7 +987,7 @@ export default function RaceDetailStandings({
                   <button
                     type="button"
                     onClick={() => setPage(targetRiderPage)}
-                    className="rounded-full border border-[#fc6719]/50 bg-[#fc6719]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#fc6719] hover:bg-[#fc6719]/25 transition"
+                    className="rounded-full border border-accent/50 bg-accent/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-text hover:bg-accent/25 transition"
                   >
                     Jump to rider (Page {targetRiderPage})
                   </button>
@@ -986,7 +1009,7 @@ export default function RaceDetailStandings({
                         onClick={() => handlePageSize(size)}
                         className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                           pageSize === size
-                            ? 'bg-[#fc6719] text-white'
+                            ? 'bg-accent text-accent-foreground'
                             : 'text-slate-300 hover:text-white'
                         }`}
                       >
@@ -1019,7 +1042,7 @@ export default function RaceDetailStandings({
                           onClick={() => setPage(item)}
                           className={`min-w-[26px] rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                             item === currentPage
-                              ? 'bg-[#fc6719] border-[#fc6719] text-white'
+                              ? 'bg-accent border-accent text-accent-foreground'
                               : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
