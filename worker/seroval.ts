@@ -295,3 +295,89 @@ export function extractZwiftRacingTierPopulation(html: string): Record<string, u
 
   return null;
 }
+
+export interface ZwiftRacingRiderRacesExtracted {
+  rider: Record<string, unknown> | null;
+  days: number | null;
+  results: Record<string, unknown>[];
+  truncated: boolean;
+  signups: Record<string, unknown>[];
+}
+
+function compactRaceEntry(raw: unknown): Record<string, unknown> | null {
+  const cleaned = stripMongooseInternals(raw);
+  if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return null;
+  const rec = cleaned as Record<string, unknown>;
+  if (Array.isArray(rec.places)) {
+    delete rec.places;
+  }
+  if (
+    rec.legacy &&
+    typeof rec.legacy === 'object' &&
+    !Array.isArray(rec.legacy) &&
+    Array.isArray((rec.legacy as Record<string, unknown>).places)
+  ) {
+    delete (rec.legacy as Record<string, unknown>).places;
+  }
+  return rec;
+}
+
+export function extractZwiftRacingRiderRaces(html: string): ZwiftRacingRiderRacesExtracted {
+  const matches = parseTsrMatches(html);
+
+  let rider: Record<string, unknown> | null = null;
+  let days: number | null = null;
+  let results: Record<string, unknown>[] = [];
+  let truncated = false;
+  let signups: Record<string, unknown>[] = [];
+
+  for (const item of matches) {
+    if (!item || typeof item !== 'object') continue;
+    const loaderData = (item as { l?: unknown }).l;
+    if (!loaderData || typeof loaderData !== 'object') continue;
+    const rec = loaderData as Record<string, unknown>;
+
+    if ('riderId' in rec && 'velo' in rec) {
+      rider = stripMongooseInternals(rec) as Record<string, unknown>;
+    }
+
+    if ('results' in rec || 'signups' in rec) {
+      const rawResultsField = rec.results;
+      let rawList: unknown[] | null = null;
+      if (Array.isArray(rawResultsField)) {
+        rawList = rawResultsField;
+        if (typeof rec.days === 'number' && Number.isFinite(rec.days)) days = rec.days;
+        if (rec.truncated === true) truncated = true;
+      } else if (rawResultsField && typeof rawResultsField === 'object') {
+        const resObj = rawResultsField as Record<string, unknown>;
+        if (typeof resObj.days === 'number' && Number.isFinite(resObj.days)) {
+          days = resObj.days;
+        }
+        if (resObj.truncated === true) {
+          truncated = true;
+        }
+        if (Array.isArray(resObj.results)) {
+          rawList = resObj.results;
+        }
+      }
+
+      if (rawList) {
+        results = rawList
+          .map((entry) => compactRaceEntry(entry))
+          .filter((entry): entry is Record<string, unknown> => entry !== null);
+      }
+
+      if (Array.isArray(rec.signups)) {
+        signups = rec.signups
+          .map((su) => stripMongooseInternals(su))
+          .filter(
+            (su): su is Record<string, unknown> =>
+              su !== null && typeof su === 'object' && !Array.isArray(su),
+          );
+      }
+    }
+  }
+
+  return { rider, days, results, truncated, signups };
+}
+

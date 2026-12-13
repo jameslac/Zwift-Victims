@@ -18,12 +18,12 @@ import type {
 } from '../api/zwiftCore';
 import { fetchZwiftPowerEventResults, fetchZwiftPowerRaces } from '../api/zwiftPower';
 import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
-import { fetchZwiftRacingEvent, fetchZwiftRacingRider } from '../api/zwiftRacing';
+import { fetchZwiftRacingEvent, fetchZwiftRacingRiderRaces } from '../api/zwiftRacing';
 import type {
   ZwiftRacingEventPen,
   ZwiftRacingEventResponse,
   ZwiftRacingEventRider,
-  ZwiftRacingRiderResponse,
+  ZwiftRacingRiderRacesResponse,
 } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import LazyActivityExportModal from '../components/LazyActivityExportModal';
@@ -113,7 +113,9 @@ export default function RaceDetailPage() {
 
   const [remoteProfileRaw, setRemoteProfileRaw] = useState<KeyedState<ZwiftProfile> | null>(null);
   const [zpRacesRaw, setZpRacesRaw] = useState<KeyedState<ZwiftPowerRaceEntry[]> | null>(null);
-  const [zrRiderRaw, setZrRiderRaw] = useState<KeyedState<ZwiftRacingRiderResponse> | null>(null);
+  const [zrRiderRaw, setZrRiderRaw] = useState<KeyedState<ZwiftRacingRiderRacesResponse> | null>(
+    null,
+  );
   const [zrEventRaw, setZrEventRaw] =
     useState<KeyedState<ZwiftRacingEventResponse | null> | null>(null);
   const [zpViewRaw, setZpViewRaw] = useState<KeyedState<ZwiftPowerRaceEntry[]> | null>(null);
@@ -187,7 +189,7 @@ export default function RaceDetailPage() {
       });
 
     getAccessToken()
-      .then((token) => fetchZwiftRacingRider(token, targetRiderId))
+      .then((token) => fetchZwiftRacingRiderRaces(token, targetRiderId))
       .then((data) => {
         if (!cancelled) setZrRiderRaw({ key: raceKey, state: { status: 'loaded', data } });
       })
@@ -303,7 +305,7 @@ export default function RaceDetailPage() {
 
   const zrEntry = useMemo(() => {
     if (zrRiderState.status === 'loaded' && eventId) {
-      const history = zrRiderState.data.overview?.history ?? [];
+      const history = zrRiderState.data.results ?? [];
       return history.find((r) => String(r.event?.eventId ?? '') === eventId);
     }
     return passedRace?.eventId === eventId ? passedRace?.zr : undefined;

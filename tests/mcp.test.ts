@@ -1700,3 +1700,743 @@ test('MCP OAuth 2.1 supports discovery, DCR, CIMD, PKCE S256, audience binding, 
     restoreFetch();
   }
 });
+
+test('ZwiftPower CloudFront 403 MissingKey returns 503 while genuine 404 with CloudFront cookies returns 404', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+    const reqCookie = new Headers(init?.headers).get('Cookie') ?? '';
+
+    if (url.hostname === 'us-or-rly101.zwift.com' && url.pathname === '/api/profiles/me') {
+      return Response.json({ id: 1001, firstName: 'Jane', lastName: 'Racer' });
+    }
+
+    if (url.hostname === 'zwiftpower.com') {
+      if (url.pathname.includes('ucp.php')) {
+        const h = new Headers();
+        h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+        h.append('Set-Cookie', 'phpbb3_lswlk_sid=anon; Path=/');
+        return new Response('', { status: 302, headers: h });
+      }
+      if (url.pathname === '/index.php') {
+        return new Response('<html>ok</html>', { status: 200 });
+      }
+      if (url.pathname === '/cache3/profile/1001_all.json') {
+        if (reqCookie.includes('phpbb3_lswlk_u=1001')) {
+          return new Response(
+            '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>',
+            { status: 403, headers: { 'Content-Type': 'text/xml' } },
+          );
+        }
+        return new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><Error><Code>MissingKey</Code><Message>Missing Key-Pair-Id query parameter or cookie value</Message></Error>',
+          { status: 403, headers: { 'Content-Type': 'text/xml' } },
+        );
+      }
+      if (url.pathname === '/cache3/profile/999999_all.json') {
+        return new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>',
+          { status: 404, headers: { 'Content-Type': 'text/xml' } },
+        );
+      }
+    }
+
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    const missingKeyRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftpower/cache3/profile/1001_all.json', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }),
+      env,
+    );
+    assert.equal(missingKeyRes.status, 503);
+    assert.equal(missingKeyRes.headers.get('X-ZP-Proxy-Reason'), 'missing_session');
+    const missingKeyBody = (await missingKeyRes.json()) as {
+      error: string;
+      code: string;
+      message: string;
+    };
+    assert.equal(missingKeyBody.error, 'zwiftpower_auth_required');
+    assert.equal(missingKeyBody.code, 'missing_session');
+    assert.match(missingKeyBody.message, /sign out and sign back in/i);
+
+    const validCfCookie = Buffer.from(
+      'CloudFront-Key-Pair-Id=K123; CloudFront-Policy=eyJ; CloudFront-Signature=sig; phpbb3_lswlk_u=1001',
+      'utf8',
+    ).toString('base64url');
+    const notFoundRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftpower/cache3/profile/999999_all.json', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Cookie: `zv_zp_session=${validCfCookie}`,
+        },
+      }),
+      env,
+    );
+    assert.equal(notFoundRes.status, 404);
+    assert.equal(notFoundRes.headers.get('X-ZP-Proxy-Reason'), 'not_found_404');
+    const notFoundBody = (await notFoundRes.json()) as { error: string };
+    assert.equal(notFoundBody.error, 'zwiftpower_not_found');
+
+    const expiredPolicyJson = JSON.stringify({
+      Statement: [{ Condition: { DateLessThan: { 'AWS:EpochTime': 1000 } } }],
+    });
+    const expiredCfPolicy = Buffer.from(expiredPolicyJson, 'utf8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/=/g, '_')
+      .replace(/\//g, '~');
+    const expiredCookie = Buffer.from(
+      `CloudFront-Key-Pair-Id=K123; CloudFront-Policy=${expiredCfPolicy}; CloudFront-Signature=sig; phpbb3_lswlk_u=1001`,
+      'utf8',
+    ).toString('base64url');
+    const expiredRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftpower/cache3/profile/1001_all.json', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Cookie: `zv_zp_session=${expiredCookie}`,
+        },
+      }),
+      env,
+    );
+    assert.equal(expiredRes.status, 503);
+    assert.equal(expiredRes.headers.get('X-ZP-Proxy-Reason'), 'session_expired_policy');
+    const expiredBody = (await expiredRes.json()) as {
+      error: string;
+      code: string;
+    };
+    assert.equal(expiredBody.error, 'zwiftpower_auth_required');
+    assert.equal(expiredBody.code, 'session_expired');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ZwiftPower 3-leg SSO on login sets HttpOnly cookie, forwards CloudFront cookies, refreshes stale cookies, and clears on logout', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  let allowSso = true;
+  let seenLeg1Cookie = '';
+  let seenAuthCookieOnFormPost = '';
+  let seenFormPostBody = '';
+  let seenPostHeaders: Record<string, string> = {};
+  let seenZpCookieOnDataFetch = '';
+  let requireFreshCfSignature = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+    const reqHeaders = new Headers(init?.headers);
+    const reqCookie = reqHeaders.get('Cookie') ?? '';
+
+    if (url.hostname === 'us-or-rly101.zwift.com' && url.pathname === '/api/profiles/me') {
+      return Response.json({ id: 1001, firstName: 'Jane', lastName: 'Racer' });
+    }
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/token')) {
+      return Response.json({
+        access_token: accessToken,
+        refresh_token: 'zwift-rt-1',
+        expires_in: 3600,
+      });
+    }
+
+    if (!allowSso && (url.hostname === 'zwiftpower.com' || url.hostname === 'secure.zwift.com')) {
+      return new Response('Upstream down', { status: 502 });
+    }
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/') {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_k=; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=seed0; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Policy=deleted; Max-Age=0');
+      return new Response('<html>ZP</html>', { status: 200, headers: h });
+    }
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php') {
+      seenLeg1Cookie = reqCookie;
+      const h = new Headers({
+        Location:
+          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&redirect_uri=https%3A%2F%2Fzwiftpower.com%2Fapp.php%2Fuser%2Foauth%2Fauthenticate%2Foauthzpsso&state=abc',
+      });
+      return new Response('', { status: 302, headers: h });
+    }
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/auth')) {
+      assert.equal(reqCookie.includes('phpbb3_'), false, 'ZwiftPower cookies must not leak to secure.zwift.com');
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'AUTH_SESSION_ID=kc1; Path=/');
+      return new Response(
+        '<form id="form" action="https://secure.zwift.com/auth/realms/zwift/login-actions/authenticate?session_code=s1&amp;tab_id=t1" method="post"><input type="hidden" name="csrf_tok" value="v123"><input id="username" name="username" type="text"><input id="password" name="password" type="password"></form>',
+        { status: 200, headers: h },
+      );
+    }
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/login-actions/authenticate')) {
+      seenAuthCookieOnFormPost = reqCookie;
+      seenFormPostBody = init?.body ? String(init.body) : '';
+      seenPostHeaders = {
+        userAgent: reqHeaders.get('User-Agent') ?? '',
+        origin: reqHeaders.get('Origin') ?? '',
+        referer: reqHeaders.get('Referer') ?? '',
+      };
+      assert.equal(reqCookie.includes('phpbb3_'), false);
+      const h = new Headers({
+        Location: 'https://zwiftpower.com/app.php/user/oauth/authenticate/oauthzpsso?code=ok',
+      });
+      h.append('Set-Cookie', 'KEYCLOAK_IDENTITY=id1; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname.startsWith('/app.php/user/oauth/authenticate/')) {
+      assert.equal(reqCookie.includes('AUTH_SESSION_ID'), false, 'Keycloak cookies must not leak to zwiftpower.com');
+      assert.equal(reqCookie.includes('KEYCLOAK_IDENTITY'), false);
+      const h = new Headers({ Location: 'https://zwiftpower.com/index.php' });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1001; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_k=remkey; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=authsid; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Key-Pair-Id=APKAZP1; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Policy=pol1; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Signature=sig1; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/index.php') {
+      const h = new Headers();
+      if (requireFreshCfSignature) {
+        h.append('Set-Cookie', 'CloudFront-Key-Pair-Id=APKAZP2; Path=/');
+        h.append('Set-Cookie', 'CloudFront-Policy=pol2; Path=/');
+        h.append('Set-Cookie', 'CloudFront-Signature=sig2; Path=/');
+      }
+      return new Response('<html>ZP Home</html>', { status: 200, headers: h });
+    }
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/cache3/profile/1001_all.json') {
+      seenZpCookieOnDataFetch = reqCookie;
+      if (requireFreshCfSignature && !reqCookie.includes('CloudFront-Signature=sig2')) {
+        return new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidSignature</Code></Error>',
+          { status: 403, headers: { 'Content-Type': 'text/xml' } },
+        );
+      }
+      return Response.json({
+        data: [{ zid: '9001', event_title: 'Historical Race 2024', event_date: 1700000000, f_t: 'TYPE_RACE' }],
+      });
+    }
+
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    // 1. Password login captures ZwiftPower cookies in HttpOnly zv_zp_session cookie
+    const loginRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username: 'jane@example.com',
+          password: 'secret-password',
+        }),
+      }),
+      env,
+    );
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.headers.get('X-ZP-SSO-Status'), 'ok_cf');
+    assert.ok(seenLeg1Cookie.includes('phpbb3_lswlk_sid=seed0'));
+    assert.equal(seenLeg1Cookie.includes('CloudFront-Policy=deleted'), false);
+    assert.ok(seenAuthCookieOnFormPost.includes('AUTH_SESSION_ID=kc1'));
+    assert.ok(seenFormPostBody.includes('csrf_tok=v123'));
+    assert.match(seenPostHeaders.userAgent, /Chrome\//);
+    assert.equal(seenPostHeaders.origin, 'https://secure.zwift.com');
+    assert.match(seenPostHeaders.referer, /^https:\/\/secure\.zwift\.com\//);
+    const setCookies = loginRes.headers.getSetCookie();
+    assert.equal(setCookies.length, 1);
+    const zpCookieHeader = setCookies[0];
+    assert.match(zpCookieHeader, /^zv_zp_session=[^;]+;/);
+    assert.match(zpCookieHeader, /Path=\/api\/zwiftpower/);
+    assert.match(zpCookieHeader, /HttpOnly/);
+    assert.match(zpCookieHeader, /SameSite=Strict/);
+    assert.match(zpCookieHeader, /Secure/);
+
+    const sessionCookiePair = zpCookieHeader.split(';', 1)[0];
+
+    // 2. Subsequent ZwiftPower API request forwards CloudFront cookies upstream
+    const zpRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftpower/cache3/profile/1001_all.json', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Cookie: sessionCookiePair,
+        },
+      }),
+      env,
+    );
+    assert.equal(zpRes.status, 200);
+    assert.ok(seenZpCookieOnDataFetch.includes('CloudFront-Signature=sig1'));
+    assert.ok(seenZpCookieOnDataFetch.includes('phpbb3_lswlk_u=1001'));
+
+    // 3. Stale CloudFront cookie triggers single /index.php refresh and rotates zv_zp_session
+    requireFreshCfSignature = true;
+    const refreshRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftpower/cache3/profile/1001_all.json', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Cookie: sessionCookiePair,
+        },
+      }),
+      env,
+    );
+    assert.equal(refreshRes.status, 200);
+    assert.ok(seenZpCookieOnDataFetch.includes('CloudFront-Signature=sig2'));
+    const rotatedCookies = refreshRes.headers.getSetCookie();
+    assert.equal(rotatedCookies.length, 1);
+    assert.match(rotatedCookies[0], /^zv_zp_session=[^;]+;/);
+    assert.notEqual(rotatedCookies[0].split(';', 1)[0], sessionCookiePair);
+
+    // 4. Zwift Core login still succeeds 200 even if ZwiftPower SSO fails
+    allowSso = false;
+    const fallbackLoginRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username: 'jane@example.com',
+          password: 'secret-password',
+        }),
+      }),
+      env,
+    );
+    assert.equal(fallbackLoginRes.status, 200);
+    assert.equal(fallbackLoginRes.headers.getSetCookie().length, 0);
+    assert.match(fallbackLoginRes.headers.get('X-ZP-SSO-Status') ?? '', /^err_/);
+
+    // 5. Logout clears zv_zp_session
+    const logoutRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/logout', {
+        method: 'POST',
+      }),
+      env,
+    );
+    assert.equal(logoutRes.status, 204);
+    const clearCookies = logoutRes.headers.getSetCookie();
+    assert.equal(clearCookies.length, 1);
+    assert.match(clearCookies[0], /^zv_zp_session=;/);
+    assert.match(clearCookies[0], /Max-Age=0/);
+    assert.match(clearCookies[0], /Path=\/api\/zwiftpower/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ZwiftPower 3-leg SSO follows meta-refresh and upgrades http ZwiftPower redirects to HTTPS', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/token')) {
+      return Response.json({
+        access_token: accessToken,
+        refresh_token: 'zwift-rt-1',
+        expires_in: 3600,
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php') {
+      const h = new Headers({
+        Location:
+          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&state=abc',
+      });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/auth')) {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'AUTH_SESSION_ID=kc1; Path=/');
+      return new Response(
+        '<form action="https://secure.zwift.com/auth/realms/zwift/login-actions/authenticate?s=1" method="post"></form>',
+        { status: 200, headers: h },
+      );
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/login-actions/authenticate')) {
+      return new Response('', {
+        status: 302,
+        headers: {
+          Location: 'https://zwiftpower.com/app.php/user/oauth/authenticate/oauthzpsso?code=ok',
+        },
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname.startsWith('/app.php/user/oauth/authenticate/')) {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1001; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=authsid; Path=/');
+      return new Response(
+        '<html><head><meta http-equiv="refresh" content="3;url=http://zwiftpower.com/index.php"></head></html>',
+        { status: 200, headers: h },
+      );
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/index.php') {
+      assert.equal(url.protocol, 'https:');
+      const h = new Headers();
+      h.append('Set-Cookie', 'CloudFront-Key-Pair-Id=APKAZP1; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Policy=pol1; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Signature=sig1; Path=/');
+      return new Response('<html>ZP Home</html>', { status: 200, headers: h });
+    }
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    const res = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username: 'jane@example.com',
+          password: 'secret-password',
+        }),
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('X-ZP-SSO-Status'), 'ok_cf');
+    const cookies = res.headers.getSetCookie();
+    assert.equal(cookies.length, 1);
+    assert.match(cookies[0], /^zv_zp_session=[^;]+;/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ZwiftPower 3-leg SSO emits zero-secret hop trace and sid state when Leg 3 lands on unauthenticated 200', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/token')) {
+      return Response.json({
+        access_token: accessToken,
+        refresh_token: 'zwift-rt-1',
+        expires_in: 3600,
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php' && url.search.includes('oauthzpsso') && !url.search.includes('code=')) {
+      const h = new Headers({
+        Location:
+          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&state=abc',
+      });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=secret_seed_sid_111; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/auth')) {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'AUTH_SESSION_ID=kc1; Path=/');
+      return new Response(
+        '<form action="https://secure.zwift.com/auth/realms/zwift/login-actions/authenticate?s=1" method="post"></form>',
+        { status: 200, headers: h },
+      );
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/login-actions/authenticate')) {
+      return new Response('', {
+        status: 302,
+        headers: {
+          Location: 'https://zwiftpower.com/app.php/user/oauth/authenticate/oauthzpsso?code=ok&state=abc',
+        },
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname.startsWith('/app.php/user/oauth/authenticate/')) {
+      const h = new Headers({
+        Location:
+          'https://zwiftpower.com/ucp.php?mode=login&login=external&oauth_service=oauthzpsso&code=ok&sid=secret_new_sid_222',
+      });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=secret_new_sid_222; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php') {
+      return new Response(
+        '<div class="alert alert-danger">Unable to sign in with Zwift. Please try again.</div>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    const res = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username: 'jane@example.com',
+          password: 'secret-password',
+        }),
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    const ssoStatus = res.headers.get('X-ZP-SSO-Status') ?? '';
+    assert.match(ssoStatus, /^err_leg3_unauth_h2_s200_/);
+    assert.ok(ssoStatus.includes('zp_app_302_sidq'));
+    assert.ok(ssoStatus.includes('zp_ucp_200'));
+    assert.ok(ssoStatus.includes('_sid_changed_'));
+    assert.ok(ssoStatus.endsWith('_p_zp_unable_signin'));
+    assert.equal(ssoStatus.includes('secret_'), false);
+    assert.equal(res.headers.getSetCookie().length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('GET /api/zwiftracing/riders/:id/races extracts 365d results, strips probability arrays, and preserves signups', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+
+    if (url.hostname === 'us-or-rly101.zwift.com' && url.pathname === '/api/profiles/me') {
+      return Response.json({ id: 1001, firstName: 'Jane', lastName: 'Racer' });
+    }
+
+    if (url.hostname === 'zwiftracing.app' && url.pathname === '/riders/1001/races') {
+      const payload = JSON.stringify({
+        matches: [
+          {
+            l: {
+              riderId: 1001,
+              name: 'Jane Racer',
+              velo: { race: 615.4 },
+            },
+          },
+          {
+            l: {
+              results: {
+                riderId: 1001,
+                days: 365,
+                truncated: true,
+                results: [
+                  {
+                    event: {
+                      eventId: '7777',
+                      time: Math.floor(Date.parse('2026-03-10T18:00:00.000Z') / 1000),
+                      title: 'Spring Classic',
+                      type: 'Race',
+                      subgroupId: 'B',
+                    },
+                    place: { positionInCategory: 4, penTotal: 32, didNotFinish: false, disqualified: false },
+                    places: [{ place: 1, probability: 0.1 }, { place: 2, probability: 0.2 }],
+                    legacy: {
+                      rating: 900,
+                      places: [{ place: 1, probability: 0.05 }],
+                    },
+                    race: { time: 1920, wkgAvg: 3.85 },
+                  },
+                ],
+              },
+              signups: [
+                {
+                  eventId: '9999',
+                  time: Math.floor(Date.now() / 1000) + 7200,
+                  title: 'Upcoming Crit',
+                  type: 'Race',
+                  penId: 'B',
+                  penName: 'B',
+                },
+              ],
+            },
+          },
+        ],
+      });
+      return new Response(
+        `<!doctype html><html><script>window.$_TSR={};$_TSR.router=($R=>${payload})($R["tsr"]);</script></html>`,
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    const res = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwiftracing/riders/1001/races', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      rider: { riderId: number } | null;
+      days: number | null;
+      truncated: boolean;
+      results: Array<{
+        event?: { eventId?: string };
+        place?: { positionInCategory?: number };
+        places?: unknown;
+        legacy?: { rating?: number; places?: unknown };
+      }>;
+      signups: Array<{ eventId?: string; penId?: string; penName?: string }>;
+    };
+    assert.equal(body.rider?.riderId, 1001);
+    assert.equal(body.days, 365);
+    assert.equal(body.truncated, true);
+    assert.equal(body.results.length, 1);
+    assert.equal(body.results[0].event?.eventId, '7777');
+    assert.equal(body.results[0].place?.positionInCategory, 4);
+    assert.equal(body.results[0].places, undefined);
+    assert.equal(body.results[0].legacy?.rating, 900);
+    assert.equal(body.results[0].legacy?.places, undefined);
+    assert.equal(body.signups.length, 1);
+    assert.equal(body.signups[0].eventId, '9999');
+    assert.equal(body.signups[0].penId, 'B');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('MCP get_activities uses ZwiftRacing /races 365d fallback and emits partial-results warning when ZwiftPower returns 403', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const state: MockFetchState = {
+    currentAccessToken: accessToken,
+    currentRefreshToken: 'zwift-refresh-1',
+    fitS3Status: 200,
+    refreshCalls: 0,
+    fitBytes: buildSampleFitBuffer(120),
+  };
+  const baseRestore = installMockFetch(state);
+  const wrappedFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/cache3/profile/1001_all.json') {
+      return new Response(
+        '<?xml version="1.0" encoding="UTF-8"?><Error><Code>MissingKey</Code></Error>',
+        { status: 403, headers: { 'Content-Type': 'text/xml' } },
+      );
+    }
+
+    if (url.hostname === 'zwiftracing.app' && url.pathname === '/riders/1001/races') {
+      return new Response(
+        buildZrHtml({
+          results: {
+            riderId: 1001,
+            days: 365,
+            truncated: false,
+            results: [
+              {
+                event: {
+                  eventId: '7777',
+                  time: Math.floor(Date.parse('2026-03-10T18:00:00.000Z') / 1000),
+                  title: 'Spring 365d Race',
+                  type: 'Race',
+                  subgroupId: 'B',
+                },
+                place: { positionInCategory: 5, penTotal: 40 },
+                race: { time: 1850, wkgAvg: 3.9 },
+              },
+            ],
+          },
+          signups: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+
+    return wrappedFetch(input, init);
+  }) as typeof globalThis.fetch;
+
+  try {
+    const kv = new MockKVNamespace();
+    const env = createEnv(kv);
+
+    const mintRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/mcp/tokens', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refreshToken: state.currentRefreshToken,
+          expiresAt: Date.now() + 3600_000,
+          label: 'Partial Test',
+        }),
+      }),
+      env,
+    );
+    const { token } = (await mintRes.json()) as { token: string };
+
+    const actsRes = await callMcp(
+      env,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_activities', arguments: { type: 'race' } },
+      },
+      token,
+    );
+    assert.equal(actsRes.status, 200);
+    const payload = JSON.parse(
+      ((await actsRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]
+        .text,
+    ) as {
+      totalMatched: number;
+      warnings?: string[];
+      activities: Array<{ eventId: string; title: string }>;
+    };
+    assert.equal(payload.totalMatched, 2);
+    assert.ok(
+      payload.activities.some(
+        (a) => a.eventId === '7777' && a.title === 'Spring 365d Race',
+      ),
+    );
+    assert.ok(Array.isArray(payload.warnings) && payload.warnings.length === 1);
+    assert.match(payload.warnings[0], /ZwiftPower history unavailable/i);
+  } finally {
+    baseRestore();
+  }
+});

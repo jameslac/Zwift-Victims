@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import type { ZwiftProfile } from '../api/zwiftCore';
 import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
-import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
+import type { ZwiftRacingRiderRacesResponse } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import LazyActivityExportModal from '../components/LazyActivityExportModal';
 import { AppHeader } from '../components/AppShell';
@@ -25,7 +25,7 @@ import {
   summarize,
   zpVal,
 } from '../lib/rideHistory';
-import type { ActivityType, AsyncState, MergedRace } from '../lib/rideHistory';
+import type { ActivityType, MergedRace } from '../lib/rideHistory';
 import { formatDistance, formatDurationMs, formatElevation } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
 import {
@@ -34,6 +34,7 @@ import {
   useRiderProfile,
 } from '../lib/useRiderProfile';
 import { useRiderRideHistory } from '../lib/useRiderRideHistory';
+import type { AsyncState } from '../lib/useRiderRideHistory';
 
 type ActivityTypeFilter = 'all' | ActivityType;
 
@@ -361,7 +362,7 @@ function MergedRaceCard({
 
 function MergedTab({
   zpState,
-  zrState,
+  zrRacesState,
   activitiesState,
   mergedRaces,
   mergedActivities,
@@ -372,9 +373,10 @@ function MergedTab({
   units,
   riderWeightGrams,
   riderContext,
+  onLogout,
 }: {
   zpState: AsyncState<ZwiftPowerRaceEntry[]>;
-  zrState: AsyncState<ZwiftRacingRiderResponse>;
+  zrRacesState: AsyncState<ZwiftRacingRiderRacesResponse>;
   activitiesState: AsyncState<unknown>;
   mergedRaces: MergedRace[];
   mergedActivities: MergedRace[];
@@ -385,6 +387,7 @@ function MergedTab({
   units: UnitSystem;
   riderWeightGrams?: number;
   riderContext: ActivityExportRiderContext;
+  onLogout: () => void;
 }) {
   const [typeFilter, setTypeFilter] = useState<ActivityTypeFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -466,7 +469,7 @@ function MergedTab({
 
   const allSourcesLoading =
     zpState.status === 'loading' &&
-    zrState.status === 'loading' &&
+    zrRacesState.status === 'loading' &&
     activitiesState.status === 'loading';
 
   if (allSourcesLoading) {
@@ -475,7 +478,7 @@ function MergedTab({
 
   if (
     zpState.status === 'error' &&
-    zrState.status === 'error' &&
+    zrRacesState.status === 'error' &&
     activitiesState.status === 'error'
   ) {
     return (
@@ -496,18 +499,34 @@ function MergedTab({
   return (
     <div className={`space-y-4 ${selectMode ? 'pb-16' : ''}`}>
       {(zpState.status === 'error' ||
-        zrState.status === 'error' ||
+        zrRacesState.status === 'error' ||
         activitiesState.status === 'error') && (
-        <div className="space-y-1">
+        <div className="space-y-2">
           {zpState.status === 'error' && (
-            <p role="alert" className="text-xs text-amber-400">
-              ZwiftPower unavailable ({zpState.message}); showing ZwiftRacing &amp; Zwift Feed only.
-            </p>
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200"
+            >
+              <p>
+                <strong className="font-bold text-amber-100">Partial race history:</strong>{' '}
+                ZwiftPower unavailable ({zpState.message}). Showing ZwiftRacing.app (last 365 days,
+                up to 500 races) &amp; Zwift Feed only — older races may be missing.
+              </p>
+              {zpState.authRequired && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="shrink-0 self-start sm:self-center rounded-lg border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 px-3 py-1.5 text-xs font-bold text-amber-100 transition-colors"
+                >
+                  Sign out to reconnect
+                </button>
+              )}
+            </div>
           )}
-          {zrState.status === 'error' && (
+          {zrRacesState.status === 'error' && (
             <p role="alert" className="text-xs text-amber-400">
-              ZwiftRacing.app unavailable ({zrState.message}); showing ZwiftPower &amp; Zwift Feed
-              only.
+              ZwiftRacing.app unavailable ({zrRacesState.message}); showing ZwiftPower &amp; Zwift
+              Feed only.
             </p>
           )}
           {activitiesState.status === 'error' && (
@@ -530,8 +549,8 @@ function MergedTab({
         ]}
       />
       <p className="text-xs text-slate-500">
-        Race podium counts cover races present in both ZwiftPower and ZwiftRacing.app (~90-day
-        window).
+        Race podium counts cover races present in both ZwiftPower and ZwiftRacing.app (~365-day
+        window, up to 500 races).
       </p>
 
       <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-2.5">
@@ -774,7 +793,7 @@ function RiderRideHistoryView({
   const { units, setUnits } = useUnits(profile.useMetric === false ? 'imperial' : 'metric');
   const {
     zpState,
-    zrState,
+    zrRacesState,
     activitiesState,
     mergedRaces,
     mergedActivities,
@@ -834,7 +853,7 @@ function RiderRideHistoryView({
 
         <MergedTab
           zpState={zpState}
-          zrState={zrState}
+          zrRacesState={zrRacesState}
           activitiesState={activitiesState}
           mergedRaces={mergedRaces}
           mergedActivities={mergedActivities}
@@ -845,6 +864,7 @@ function RiderRideHistoryView({
           units={units}
           riderWeightGrams={profile.weight}
           riderContext={riderContext}
+          onLogout={logout}
         />
       </section>
     </main>

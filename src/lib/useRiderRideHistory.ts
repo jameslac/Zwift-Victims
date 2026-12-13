@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchRiderActivities } from '../api/zwiftCore';
 import type { ZwiftActivity } from '../api/zwiftCore';
-import { fetchZwiftPowerRaces } from '../api/zwiftPower';
+import { ZwiftPowerUnavailableError, fetchZwiftPowerRaces } from '../api/zwiftPower';
 import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
-import { fetchZwiftRacingRider } from '../api/zwiftRacing';
-import type { ZwiftRacingRaceEntry, ZwiftRacingRiderResponse } from '../api/zwiftRacing';
+import {
+  clearZwiftRacingCaches,
+  fetchZwiftRacingRider,
+  fetchZwiftRacingRiderRaces,
+  getCachedZwiftRacingRiderRaces,
+} from '../api/zwiftRacing';
+import type {
+  ZwiftRacingRaceEntry,
+  ZwiftRacingRiderRacesResponse,
+  ZwiftRacingRiderResponse,
+} from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import { getActivityIdStr, mergeActivities, mergeRaces } from './rideHistory';
 import type { MergedRace } from './rideHistory';
 
 export type AsyncState<T> =
   | { status: 'loading' }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; authRequired?: boolean }
   | { status: 'loaded'; data: T };
 
 interface ScopedState<T> {
@@ -29,6 +38,7 @@ interface ActivitiesPaginationState {
 const PAGE_SIZE = 50;
 const LOADING_ZP: AsyncState<ZwiftPowerRaceEntry[]> = { status: 'loading' };
 const LOADING_ZR: AsyncState<ZwiftRacingRiderResponse> = { status: 'loading' };
+const LOADING_ZR_RACES: AsyncState<ZwiftRacingRiderRacesResponse> = { status: 'loading' };
 const LOADING_ACTIVITIES: AsyncState<ZwiftActivity[]> = { status: 'loading' };
 const EMPTY_ACTIVITIES: ZwiftActivity[] = [];
 const EMPTY_ZP: ZwiftPowerRaceEntry[] = [];
@@ -47,6 +57,13 @@ interface CachedActivitiesEntry {
 }
 const activitiesCache = new Map<number, CachedActivitiesEntry>();
 const activitiesInFlight = new Map<number, Promise<CachedActivitiesEntry>>();
+
+export function clearRideHistoryCaches(): void {
+  zpCache.clear();
+  zrCache.clear();
+  activitiesCache.clear();
+  clearZwiftRacingCaches();
+}
 
 function loadZpCached(
   riderId: number,
@@ -142,6 +159,10 @@ function loadActivitiesCached(
 
 export interface UseRiderRideHistoryOptions {
   includeActivities?: boolean;
+  /** Fetch `/api/zwiftracing/riders/{id}` (overview, vELO history, rankings). Needed by ProfilePage. */
+  includeZrOverview?: boolean;
+  /** Fetch `/api/zwiftracing/riders/{id}/races` (365-day / 500-race history + signups). Default: true. */
+  includeZrRaces?: boolean;
 }
 
 /**
@@ -154,6 +175,7 @@ export function useRiderRideHistory(
 ): {
   zpState: AsyncState<ZwiftPowerRaceEntry[]>;
   zrState: AsyncState<ZwiftRacingRiderResponse>;
+  zrRacesState: AsyncState<ZwiftRacingRiderRacesResponse>;
   activitiesState: AsyncState<ZwiftActivity[]>;
   mergedRaces: MergedRace[];
   mergedActivities: MergedRace[];
@@ -161,7 +183,11 @@ export function useRiderRideHistory(
   loadingMoreActivities: boolean;
   loadMoreActivities: () => void;
 } {
-  const { includeActivities = false } = options;
+  const {
+    includeActivities = false,
+    includeZrOverview = false,
+    includeZrRaces = true,
+  } = options;
   const { getAccessToken } = useAuth();
   const [zpEntry, setZpEntry] = useState<ScopedState<ZwiftPowerRaceEntry[]>>(() => {
     const cached = zpCache.get(riderId);
@@ -177,6 +203,15 @@ export function useRiderRideHistory(
       state: cached ? { status: 'loaded', data: cached } : LOADING_ZR,
     };
   });
+  const [zrRacesEntry, setZrRacesEntry] = useState<ScopedState<ZwiftRacingRiderRacesResponse>>(
+    () => {
+      const cached = getCachedZwiftRacingRiderRaces(riderId);
+      return {
+        riderId,
+        state: cached ? { status: 'loaded', data: cached } : LOADING_ZR_RACES,
+      };
+    },
+  );
   const [activitiesEntry, setActivitiesEntry] = useState<ScopedState<ZwiftActivity[]>>(() => {
     const cached = activitiesCache.get(riderId);
     return {
@@ -195,6 +230,7 @@ export function useRiderRideHistory(
   });
 
   useEffect(() => {
+    if (riderId <= 0) return;
     let cancelled = false;
 
     loadZpCached(riderId, getAccessToken)
@@ -208,26 +244,52 @@ export function useRiderRideHistory(
             state: {
               status: 'error',
               message: err instanceof Error ? err.message : 'Failed to load ZwiftPower races.',
+              authRequired: err instanceof ZwiftPowerUnavailableError && err.authRequired,
             },
           });
         }
       });
 
-    loadZrCached(riderId, getAccessToken)
-      .then((data) => {
-        if (!cancelled) setZrEntry({ riderId, state: { status: 'loaded', data } });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setZrEntry({
-            riderId,
-            state: {
-              status: 'error',
-              message: err instanceof Error ? err.message : 'Failed to load ZwiftRacing.app data.',
-            },
-          });
-        }
-      });
+    if (includeZrOverview) {
+      loadZrCached(riderId, getAccessToken)
+        .then((data) => {
+          if (!cancelled) setZrEntry({ riderId, state: { status: 'loaded', data } });
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            setZrEntry({
+              riderId,
+              state: {
+                status: 'error',
+                message:
+                  err instanceof Error ? err.message : 'Failed to load ZwiftRacing.app data.',
+              },
+            });
+          }
+        });
+    }
+
+    if (includeZrRaces) {
+      getAccessToken()
+        .then((token) => fetchZwiftRacingRiderRaces(token, riderId))
+        .then((data) => {
+          if (!cancelled) setZrRacesEntry({ riderId, state: { status: 'loaded', data } });
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            setZrRacesEntry({
+              riderId,
+              state: {
+                status: 'error',
+                message:
+                  err instanceof Error
+                    ? err.message
+                    : 'Failed to load ZwiftRacing.app race history.',
+              },
+            });
+          }
+        });
+    }
 
     if (includeActivities) {
       loadActivitiesCached(riderId, getAccessToken)
@@ -263,7 +325,7 @@ export function useRiderRideHistory(
     return () => {
       cancelled = true;
     };
-  }, [riderId, includeActivities, getAccessToken]);
+  }, [riderId, includeActivities, includeZrOverview, includeZrRaces, getAccessToken]);
 
   const zpState = useMemo<AsyncState<ZwiftPowerRaceEntry[]>>(() => {
     if (zpEntry.riderId === riderId) return zpEntry.state;
@@ -276,6 +338,12 @@ export function useRiderRideHistory(
     const cached = zrCache.get(riderId);
     return cached ? { status: 'loaded', data: cached } : LOADING_ZR;
   }, [zrEntry, riderId]);
+
+  const zrRacesState = useMemo<AsyncState<ZwiftRacingRiderRacesResponse>>(() => {
+    if (zrRacesEntry.riderId === riderId) return zrRacesEntry.state;
+    const cached = getCachedZwiftRacingRiderRaces(riderId);
+    return cached ? { status: 'loaded', data: cached } : LOADING_ZR_RACES;
+  }, [zrRacesEntry, riderId]);
 
   const activitiesState = useMemo<AsyncState<ZwiftActivity[]>>(() => {
     if (activitiesEntry.riderId === riderId) return activitiesEntry.state;
@@ -348,28 +416,35 @@ export function useRiderRideHistory(
       ? activitiesState.data
       : EMPTY_ACTIVITIES;
 
+  const primaryZrState = includeZrRaces ? zrRacesState : zrState;
+  const zrRaces = useMemo(() => {
+    if (includeZrRaces && zrRacesState.status === 'loaded') return zrRacesState.data.results;
+    if (zrState.status === 'loaded') return zrState.data.overview?.history ?? EMPTY_ZR;
+    return EMPTY_ZR;
+  }, [includeZrRaces, zrRacesState, zrState]);
+
   const mergedRaces = useMemo(() => {
-    if (zpState.status !== 'loaded') return [];
-    const zr = zrState.status === 'loaded' ? (zrState.data.overview?.history ?? EMPTY_ZR) : EMPTY_ZR;
-    return mergeRaces(zpState.data, zr, activities);
-  }, [zpState, zrState, activities]);
+    if (zpState.status !== 'loaded' && primaryZrState.status !== 'loaded') return [];
+    const zp = zpState.status === 'loaded' ? zpState.data : EMPTY_ZP;
+    return mergeRaces(zp, zrRaces, activities);
+  }, [zpState, primaryZrState.status, zrRaces, activities]);
 
   const mergedActivities = useMemo(() => {
     if (
       zpState.status !== 'loaded' &&
-      zrState.status !== 'loaded' &&
+      primaryZrState.status !== 'loaded' &&
       activitiesState.status !== 'loaded'
     ) {
       return [];
     }
     const zp = zpState.status === 'loaded' ? zpState.data : EMPTY_ZP;
-    const zr = zrState.status === 'loaded' ? (zrState.data.overview?.history ?? EMPTY_ZR) : EMPTY_ZR;
-    return mergeActivities(zp, zr, activities);
-  }, [zpState, zrState, activitiesState.status, activities]);
+    return mergeActivities(zp, zrRaces, activities);
+  }, [zpState, primaryZrState.status, zrRaces, activitiesState.status, activities]);
 
   return {
     zpState,
     zrState,
+    zrRacesState,
     activitiesState,
     mergedRaces,
     mergedActivities,

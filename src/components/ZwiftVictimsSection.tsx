@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ZwiftPowerRaceEntry } from '../api/zwiftPower';
-import type { ZwiftRacingRiderResponse } from '../api/zwiftRacing';
+import type { ZwiftRacingRiderRacesResponse } from '../api/zwiftRacing';
 import type { FavoriteRider } from '../lib/FavoritesContext';
 import {
   buildZwiftCompanionEventUrl,
@@ -74,7 +74,7 @@ function VictimRow({
   includeTeamEvents,
   profileRaces,
   profileZpState,
-  profileZrState,
+  profileZrRacesState,
   units,
   upcomingSignups,
   signupsLoading,
@@ -86,7 +86,7 @@ function VictimRow({
   includeTeamEvents: boolean;
   profileRaces: MergedRace[];
   profileZpState: AsyncState<ZwiftPowerRaceEntry[]>;
-  profileZrState: AsyncState<ZwiftRacingRiderResponse>;
+  profileZrRacesState: AsyncState<ZwiftRacingRiderRacesResponse>;
   units: UnitSystem;
   upcomingSignups: VictimSignupItem[];
   signupsLoading: boolean;
@@ -97,27 +97,46 @@ function VictimRow({
   const [showAllSignups, setShowAllSignups] = useState(false);
   const {
     zpState: friendZpState,
-    zrState: friendZrState,
+    zrRacesState: friendZrRacesState,
     mergedRaces: friendRaces,
   } = useRiderRideHistory(friend.id);
 
   const isLoading =
     profileZpState.status === 'loading' ||
-    profileZrState.status === 'loading' ||
+    profileZrRacesState.status === 'loading' ||
     friendZpState.status === 'loading' ||
-    friendZrState.status === 'loading';
+    friendZrRacesState.status === 'loading';
 
-  const errorMessage =
-    profileZpState.status === 'error'
-      ? profileZpState.message
-      : friendZpState.status === 'error'
-        ? friendZpState.message
-        : null;
+  const profileBothFailed =
+    profileZpState.status === 'error' && profileZrRacesState.status === 'error';
+  const friendBothFailed =
+    friendZpState.status === 'error' && friendZrRacesState.status === 'error';
+  const errorMessage = profileBothFailed
+    ? profileZpState.message
+    : friendBothFailed
+      ? friendZpState.message
+      : null;
 
   const summary = useMemo(() => {
-    if (profileZpState.status !== 'loaded' || friendZpState.status !== 'loaded') return null;
+    if (isLoading || errorMessage) return null;
     return computeHeadToHead(profileRaces, friendRaces, { includeTeamEvents });
-  }, [profileZpState.status, friendZpState.status, profileRaces, friendRaces, includeTeamEvents]);
+  }, [isLoading, errorMessage, profileRaces, friendRaces, includeTeamEvents]);
+
+  const zpUnavailable = profileZpState.status === 'error' || friendZpState.status === 'error';
+  const friendMissingZp =
+    friendZpState.status === 'loaded' &&
+    friendZpState.data.length === 0 &&
+    friendZrRacesState.status === 'loaded' &&
+    friendZrRacesState.data.results.length > 0;
+  const profileMissingZp =
+    profileZpState.status === 'loaded' &&
+    profileZpState.data.length === 0 &&
+    profileZrRacesState.status === 'loaded' &&
+    profileZrRacesState.data.results.length > 0;
+  const isTruncated =
+    (profileZrRacesState.status === 'loaded' && profileZrRacesState.data.truncated) ||
+    (friendZrRacesState.status === 'loaded' && friendZrRacesState.data.truncated);
+  const isPartial = zpUnavailable || friendMissingZp || profileMissingZp;
 
   const friendShortName = friend.name.trim().split(/\s+/)[0] || 'Friend';
   const decided = summary ? summary.wins + summary.losses : 0;
@@ -163,6 +182,18 @@ function VictimRow({
                   <span>
                     · {summary.races.length} shared {summary.races.length === 1 ? 'race' : 'races'}
                     {winPct !== null ? ` · ${winPct}% win` : ''}
+                  </span>
+                )}
+                {!isLoading && !errorMessage && isPartial && (
+                  <span
+                    className="inline-flex items-center rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0 text-[10px] font-bold text-amber-300"
+                    title={
+                      zpUnavailable
+                        ? 'ZwiftPower unavailable — showing ZwiftRacing.app results only (last 365 days, up to 500 races)'
+                        : 'ZwiftPower race log empty for one rider — showing ZwiftRacing.app results (last 365 days, up to 500 races)'
+                    }
+                  >
+                    Partial · 365d
                   </span>
                 )}
               </p>
@@ -349,155 +380,168 @@ function VictimRow({
             </p>
           ) : isLoading || !summary ? (
             <p className="text-xs text-slate-400">Loading head-to-head race results…</p>
-          ) : summary.races.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No matching same-category races found between you and {friend.name}
-              {!includeTeamEvents ? ' (team events excluded)' : ''}.
-            </p>
           ) : (
             <>
-              {(profileZrState.status === 'error' || friendZrState.status === 'error') && (
+              {isPartial && (
+                <p role="alert" className="text-xs text-amber-300">
+                  {zpUnavailable
+                    ? 'Partial results: ZwiftPower history unavailable, so this record only includes races from ZwiftRacing.app (last 365 days, up to 500 races).'
+                    : 'Partial results: ZwiftPower returned no race log for one of the riders, so older races (>365 days) may be missing.'}
+                  {isTruncated ? ' (ZwiftRacing.app history was capped at 500 races.)' : ''}
+                </p>
+              )}
+
+              {(profileZrRacesState.status === 'error' || friendZrRacesState.status === 'error') && (
                 <p className="text-xs text-amber-400">
                   ZwiftRacing.app unavailable for some results; falling back to ZwiftPower placings.
                 </p>
               )}
 
-              {/* Mobile Stacked Shared Race Cards (< sm) */}
-              <div className="space-y-2 sm:hidden">
-                {summary.races.map((race) => {
-                  const raceUrl = `/riders/${profileId}/races/${encodeURIComponent(race.eventId)}`;
-                  return (
-                    <div
-                      key={race.eventId}
-                      className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <Link
-                          to={raceUrl}
-                          className="text-xs font-bold text-slate-100 hover:text-accent-text hover:underline leading-snug"
+              {summary.races.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No matching same-category races found between you and {friend.name}
+                  {!includeTeamEvents ? ' (team events excluded)' : ''}.
+                </p>
+              ) : (
+                <>
+                  {/* Mobile Stacked Shared Race Cards (< sm) */}
+                  <div className="space-y-2 sm:hidden">
+                    {summary.races.map((race) => {
+                      const raceUrl = `/riders/${profileId}/races/${encodeURIComponent(race.eventId)}`;
+                      return (
+                        <div
+                          key={race.eventId}
+                          className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2"
                         >
-                          {race.title}
-                        </Link>
-                        <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
-                          {formatShortDate(race.date)}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-800/70">
-                        <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
-                          <span className="text-slate-400">You</span>
-                          <span
-                            className={`whitespace-nowrap shrink-0 ${placeTone(
-                              race.outcome,
-                              'profile',
-                              race.profileDnf,
-                            )}`}
-                            title={dnfTooltip(race, race.profileDnf)}
-                          >
-                            {race.profileStatus}
-                            {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
-                          </span>
+                          <div className="flex items-start justify-between gap-2">
+                            <Link
+                              to={raceUrl}
+                              className="text-xs font-bold text-slate-100 hover:text-accent-text hover:underline leading-snug"
+                            >
+                              {race.title}
+                            </Link>
+                            <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                              {formatShortDate(race.date)}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-800/70">
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
+                              <span className="text-slate-400">You</span>
+                              <span
+                                className={`whitespace-nowrap shrink-0 ${placeTone(
+                                  race.outcome,
+                                  'profile',
+                                  race.profileDnf,
+                                )}`}
+                                title={dnfTooltip(race, race.profileDnf)}
+                              >
+                                {race.profileStatus}
+                                {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
+                              <span className="text-slate-400 truncate mr-1">{friendShortName}</span>
+                              <span
+                                className={`whitespace-nowrap shrink-0 ${placeTone(
+                                  race.outcome,
+                                  'friend',
+                                  race.friendDnf,
+                                )}`}
+                                title={dnfTooltip(race, race.friendDnf)}
+                              >
+                                {race.friendStatus}
+                                {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
-                          <span className="text-slate-400 truncate mr-1">{friendShortName}</span>
-                          <span
-                            className={`whitespace-nowrap shrink-0 ${placeTone(
-                              race.outcome,
-                              'friend',
-                              race.friendDnf,
-                            )}`}
-                            title={dnfTooltip(race, race.friendDnf)}
-                          >
-                            {race.friendStatus}
-                            {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                      );
+                    })}
+                  </div>
 
-              {/* Desktop Table (sm+) */}
-              <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full table-fixed text-xs sm:text-sm">
-                  <colgroup>
-                    <col className="w-28" />
-                    <col />
-                    <col className="w-28" />
-                    <col className="w-28" />
-                  </colgroup>
-                  <thead>
-                    <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wide text-slate-400">
-                      <th className="py-1.5 pr-2 text-left font-semibold">Date</th>
-                      <th className="py-1.5 px-2 text-left font-semibold">Race</th>
-                      <th className="py-1.5 px-2 text-right font-semibold">You</th>
-                      <th className="py-1.5 pl-2 text-right font-semibold truncate">
-                        {friendShortName}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {summary.races.map((race) => (
-                      <tr key={race.eventId} className="hover:bg-slate-950/40">
-                        <td className="py-2 pr-2 text-slate-400 whitespace-nowrap align-middle">
-                          {formatShortDate(race.date)}
-                        </td>
-                        <td className="py-2 px-2 align-middle">
-                          <Link
-                            to={`/riders/${profileId}/races/${encodeURIComponent(race.eventId)}`}
-                            className="block truncate text-slate-200 font-medium hover:text-accent-text hover:underline"
-                            title={race.title}
-                          >
-                            {race.title}
-                          </Link>
-                        </td>
-                        <td
-                          className={`py-2 px-2 text-right whitespace-nowrap align-middle ${placeTone(
-                            race.outcome,
-                            'profile',
-                            race.profileDnf,
-                          )}`}
-                          title={dnfTooltip(race, race.profileDnf)}
-                        >
-                          {race.profileStatus}
-                          {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
-                        </td>
-                        <td
-                          className={`py-2 pl-2 text-right whitespace-nowrap align-middle ${placeTone(
-                            race.outcome,
-                            'friend',
-                            race.friendDnf,
-                          )}`}
-                          title={dnfTooltip(race, race.friendDnf)}
-                        >
-                          {race.friendStatus}
-                          {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  {/* Desktop Table (sm+) */}
+                  <div className="hidden sm:block overflow-x-auto">
+                    <table className="w-full table-fixed text-xs sm:text-sm">
+                      <colgroup>
+                        <col className="w-28" />
+                        <col />
+                        <col className="w-28" />
+                        <col className="w-28" />
+                      </colgroup>
+                      <thead>
+                        <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wide text-slate-400">
+                          <th className="py-1.5 pr-2 text-left font-semibold">Date</th>
+                          <th className="py-1.5 px-2 text-left font-semibold">Race</th>
+                          <th className="py-1.5 px-2 text-right font-semibold">You</th>
+                          <th className="py-1.5 pl-2 text-right font-semibold truncate">
+                            {friendShortName}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {summary.races.map((race) => (
+                          <tr key={race.eventId} className="hover:bg-slate-950/40">
+                            <td className="py-2 pr-2 text-slate-400 whitespace-nowrap align-middle">
+                              {formatShortDate(race.date)}
+                            </td>
+                            <td className="py-2 px-2 align-middle">
+                              <Link
+                                to={`/riders/${profileId}/races/${encodeURIComponent(race.eventId)}`}
+                                className="block truncate text-slate-200 font-medium hover:text-accent-text hover:underline"
+                                title={race.title}
+                              >
+                                {race.title}
+                              </Link>
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right whitespace-nowrap align-middle ${placeTone(
+                                race.outcome,
+                                'profile',
+                                race.profileDnf,
+                              )}`}
+                              title={dnfTooltip(race, race.profileDnf)}
+                            >
+                              {race.profileStatus}
+                              {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
+                            </td>
+                            <td
+                              className={`py-2 pl-2 text-right whitespace-nowrap align-middle ${placeTone(
+                                race.outcome,
+                                'friend',
+                                race.friendDnf,
+                              )}`}
+                              title={dnfTooltip(race, race.friendDnf)}
+                            >
+                              {race.friendStatus}
+                              {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
 
-              {hasFallbackPlace && (
-                <p className="text-[11px] text-slate-500">
-                  * Uses ZwiftPower placing where ZwiftRacing.app data is unavailable (&gt;90 days or
-                  unscored).
-                </p>
-              )}
+                  {hasFallbackPlace && (
+                    <p className="text-[11px] text-slate-500">
+                      * Uses ZwiftPower placing where ZwiftRacing.app data is unavailable (&gt;365 days
+                      or unscored).
+                    </p>
+                  )}
 
-              {hasTimeFallback && (
-                <p className="text-[11px] text-slate-500">
-                  Finish time is shown where category placing is unavailable (e.g., ZwiftPower
-                  group-ride-tagged TTTs).
-                </p>
-              )}
+                  {hasTimeFallback && (
+                    <p className="text-[11px] text-slate-500">
+                      Finish time is shown where category placing is unavailable (e.g., ZwiftPower
+                      group-ride-tagged TTTs).
+                    </p>
+                  )}
 
-              {hasDnfResult && (
-                <p className="text-[11px] text-slate-500">
-                  Mid-race DNFs count as a loss once a rider completes at least 25% of the race;
-                  early quits and DQs are excluded.
-                </p>
+                  {hasDnfResult && (
+                    <p className="text-[11px] text-slate-500">
+                      Mid-race DNFs count as a loss once a rider completes at least 25% of the race;
+                      early quits and DQs are excluded.
+                    </p>
+                  )}
+                </>
               )}
             </>
           )}
@@ -513,7 +557,8 @@ export default function ZwiftVictimsSection({
   onRemoveFavorite,
   profileRaces,
   profileZpState,
-  profileZrState,
+  profileZrRacesState,
+  onLogout,
   units = 'metric',
   signupsByRiderId,
   signupsLoading = false,
@@ -523,7 +568,8 @@ export default function ZwiftVictimsSection({
   onRemoveFavorite: (riderId: number) => void;
   profileRaces: MergedRace[];
   profileZpState: AsyncState<ZwiftPowerRaceEntry[]>;
-  profileZrState: AsyncState<ZwiftRacingRiderResponse>;
+  profileZrRacesState: AsyncState<ZwiftRacingRiderRacesResponse>;
+  onLogout?: () => void;
   units?: UnitSystem;
   signupsByRiderId?: Map<number, VictimSignupItem[]>;
   signupsLoading?: boolean;
@@ -582,6 +628,29 @@ export default function ZwiftVictimsSection({
         </div>
       </div>
 
+      {profileZpState.status === 'error' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-200"
+        >
+          <p className="leading-relaxed">
+            <strong className="font-bold text-amber-100">Partial Head-to-Head results:</strong>{' '}
+            ZwiftPower history is unavailable ({profileZpState.message}). Win/Loss totals below
+            currently only include races from ZwiftRacing.app (last 365 days, up to 500 races) and
+            may be missing older races.
+          </p>
+          {profileZpState.authRequired && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="shrink-0 self-start sm:self-center rounded-lg border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 px-3 py-1.5 text-xs font-bold text-amber-100 transition-colors"
+            >
+              Sign out to reconnect
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Quick Rival Lookup Bar */}
       <form
         onSubmit={handleInspectRival}
@@ -633,7 +702,7 @@ export default function ZwiftVictimsSection({
               includeTeamEvents={includeTeamEvents}
               profileRaces={profileRaces}
               profileZpState={profileZpState}
-              profileZrState={profileZrState}
+              profileZrRacesState={profileZrRacesState}
               units={units}
               upcomingSignups={signupsByRiderId?.get(friend.id) ?? []}
               signupsLoading={signupsLoading}
