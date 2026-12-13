@@ -44,6 +44,7 @@ jobs:
       - run: npm ci
       - run: npm run test:mcp
       - run: npm run test:h2h
+      - run: npm run test:standings
 
   validate:
     name: Validators (lockfile, secrets, audit, JSON)

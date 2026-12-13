@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test:mcp": "esbuild tests/mcp.test.ts --bundle --platform=node --format=esm --outfile=.wrangler/tmp/mcp.test.mjs && node --test .wrangler/tmp/mcp.test.mjs",
     "test:h2h": "esbuild tests/headToHead.test.ts --bundle --platform=node --format=esm --outfile=.wrangler/tmp/headToHead.test.mjs && node --test .wrangler/tmp/headToHead.test.mjs",
+    "test:standings": "esbuild tests/raceStandings.test.ts --bundle --platform=node --format=esm --outfile=.wrangler/tmp/raceStandings.test.mjs && node --test .wrangler/tmp/raceStandings.test.mjs",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

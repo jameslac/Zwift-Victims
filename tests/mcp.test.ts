@@ -1081,14 +1081,23 @@ test('All 6 MCP tools work end-to-end with Streamable HTTP, FIT decoding, fitnes
     ) as {
       selectedPen: { category: string };
       sof: number;
-      myResult: { riderId: number; rank: number };
-      standings: unknown[];
+      myResult: {
+        riderId: number;
+        rank: number;
+        weightKg: number;
+        weightSource: string;
+        gapSec: number;
+      };
+      standings: Array<{ riderId: number; gapSec: number; weightKg: number }>;
     };
     assert.equal(racePayload.selectedPen.category, 'B');
     assert.equal(racePayload.sof, 595);
     assert.equal(racePayload.myResult.riderId, 1001);
     assert.equal(racePayload.myResult.rank, 3);
+    assert.equal(racePayload.myResult.weightKg, 65);
+    assert.equal(racePayload.myResult.gapSec, 15);
     assert.equal(racePayload.standings.length, 2);
+    assert.equal(racePayload.standings[0].gapSec, 0);
 
     // 6. get_intervals (FIT laps + detected power efforts)
     const lapsRes = await callMcp(
