@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react';
 import { AuthError, fetchMyProfile, login as zwiftLogin, refresh } from '../api/zwiftCore';
 import type { TokenSet, ZwiftProfile } from '../api/zwiftCore';
+import { clearRideHistoryCaches } from '../lib/useRiderRideHistory';
+import { clearVictimSignupsCaches } from '../lib/useVictimSignups';
 
 const STORAGE_KEY = 'zv.tokens';
 
@@ -36,6 +38,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionGenRef.current += 1;
     refreshInFlightRef.current = null;
     localStorage.removeItem(STORAGE_KEY);
+    clearRideHistoryCaches();
+    clearVictimSignupsCaches();
+    fetch('/api/zwift/auth/logout', { method: 'POST' }).catch(() => {});
     setProfile(null);
   }, []);
 
@@ -109,6 +114,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const tokens = await zwiftLogin(username, password);
       sessionGenRef.current += 1;
       refreshInFlightRef.current = null;
+      clearRideHistoryCaches();
+      clearVictimSignupsCaches();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
       await loadWith(tokens);
     },

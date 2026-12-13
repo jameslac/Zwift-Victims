@@ -42,6 +42,7 @@ function penBadgeTone(pen: string): string {
 export default function VictimSignupsPanel({
   groupedEvents,
   loading,
+  usedZrFallback = false,
   errorCount,
   rivalsCount,
   units,
@@ -50,6 +51,7 @@ export default function VictimSignupsPanel({
 }: {
   groupedEvents: GroupedVictimEvent[];
   loading: boolean;
+  usedZrFallback?: boolean;
   errorCount: number;
   rivalsCount: number;
   units: UnitSystem;
@@ -65,7 +67,7 @@ export default function VictimSignupsPanel({
           </h2>
           <InfoTooltip
             label="About Upcoming Victim Signups"
-            text="Upcoming events your favorited rivals have signed up for on ZwiftPower. Tap any event to open it directly in the Zwift Companion App and join them."
+            text="Upcoming events your favorited rivals have signed up for on ZwiftPower (with ZwiftRacing.app fallback). Tap any event to open it directly in the Zwift Companion App and join them."
           />
           {groupedEvents.length > 0 && (
             <span className="rounded-full bg-amber-500/15 border border-amber-400/40 px-2.5 py-0.5 text-xs font-bold text-amber-300">
@@ -91,6 +93,12 @@ export default function VictimSignupsPanel({
           </Link>
         </div>
       </div>
+
+      {usedZrFallback && (
+        <p role="status" className="text-xs text-amber-300">
+          ZwiftPower signups unavailable; showing upcoming race signups via ZwiftRacing.app.
+        </p>
+      )}
 
       {errorCount > 0 && (
         <p role="alert" className="text-xs text-amber-400">

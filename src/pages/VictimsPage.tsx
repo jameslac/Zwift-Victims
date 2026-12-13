@@ -26,11 +26,12 @@ export default function VictimsPage() {
   }, []);
 
   const profileId = profile?.id ?? 0;
-  const { zpState, zrState, mergedRaces } = useRiderRideHistory(profileId);
+  const { zpState, zrRacesState, mergedRaces } = useRiderRideHistory(profileId);
   const {
     signupsByRiderId,
     groupedUpcomingEvents,
     loading: signupsLoading,
+    usedZrFallback,
     errorCount: signupsErrorCount,
     refresh: refreshSignups,
   } = useVictimSignups(profileId, favorites);
@@ -110,7 +111,8 @@ export default function VictimsPage() {
           onRemoveFavorite={removeFavorite}
           profileRaces={mergedRaces}
           profileZpState={zpState}
-          profileZrState={zrState}
+          profileZrRacesState={zrRacesState}
+          onLogout={logout}
           units={units}
           signupsByRiderId={signupsByRiderId}
           signupsLoading={signupsLoading}
@@ -119,6 +121,7 @@ export default function VictimsPage() {
         <VictimSignupsPanel
           groupedEvents={groupedUpcomingEvents}
           loading={signupsLoading}
+          usedZrFallback={usedZrFallback}
           errorCount={signupsErrorCount}
           rivalsCount={rivalsCount}
           units={units}

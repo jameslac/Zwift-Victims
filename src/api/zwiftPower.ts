@@ -93,6 +93,54 @@ export interface ZwiftPowerRaceEntry {
   [key: string]: unknown;
 }
 
+export class ZwiftPowerUnavailableError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly authRequired: boolean;
+
+  constructor(
+    message: string,
+    opts: { status: number; code?: string; authRequired?: boolean },
+  ) {
+    super(message);
+    this.name = 'ZwiftPowerUnavailableError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.authRequired = Boolean(opts.authRequired);
+  }
+}
+
+async function throwZpResponseError(res: Response, fallback: string): Promise<never> {
+  let message = `${fallback} (${res.status}).`;
+  let code: string | undefined;
+  let authRequired = false;
+  try {
+    const body = (await res.json()) as {
+      error?: unknown;
+      code?: unknown;
+      message?: unknown;
+    } | null;
+    if (body && typeof body === 'object') {
+      if (typeof body.message === 'string' && body.message.trim()) {
+        message = body.message.trim();
+      }
+      if (typeof body.code === 'string' && body.code.trim()) {
+        code = body.code.trim();
+      }
+      if (body.error === 'zwiftpower_auth_required') {
+        authRequired = true;
+      }
+    }
+  } catch {
+    // Ignore non-JSON error payloads
+  }
+  throw new ZwiftPowerUnavailableError(message, {
+    status: res.status,
+    code,
+    authRequired,
+  });
+}
+
 export async function fetchZwiftPowerRaces(
   accessToken: string,
   riderId: number,
@@ -102,7 +150,7 @@ export async function fetchZwiftPowerRaces(
   });
   if (res.status === 401) throw new AuthError('Session expired.');
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Failed to load ZwiftPower history (${res.status}).`);
+  if (!res.ok) await throwZpResponseError(res, 'Failed to load ZwiftPower history');
   const payload = (await res.json()) as { data?: ZwiftPowerRaceEntry[] };
   const races = Array.isArray(payload?.data) ? payload.data : [];
   return [...races].sort((a, b) => Number(b.event_date ?? 0) - Number(a.event_date ?? 0));
@@ -189,7 +237,7 @@ export async function fetchZwiftPowerEventResults(
   );
   if (res.status === 401) throw new AuthError('Session expired.');
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Failed to load ZwiftPower event results (${res.status}).`);
+  if (!res.ok) await throwZpResponseError(res, 'Failed to load ZwiftPower event results');
   const payload = (await res.json()) as ZwiftPowerRaceEntry[] | { data?: ZwiftPowerRaceEntry[] };
   const entries = Array.isArray(payload)
     ? payload
@@ -208,7 +256,7 @@ export async function fetchZwiftPowerEventList(
   });
   if (res.status === 401) throw new AuthError('Session expired.');
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Failed to load ZwiftPower event calendar (${res.status}).`);
+  if (!res.ok) await throwZpResponseError(res, 'Failed to load ZwiftPower event calendar');
   const payload = (await res.json()) as { data?: ZwiftPowerEventListItem[] };
   return Array.isArray(payload?.data) ? payload.data : [];
 }
@@ -222,7 +270,7 @@ export async function fetchZwiftPowerRiderSignups(
   });
   if (res.status === 401) throw new AuthError('Session expired.');
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Failed to load ZwiftPower signups (${res.status}).`);
+  if (!res.ok) await throwZpResponseError(res, 'Failed to load ZwiftPower signups');
   const payload = (await res.json()) as { data?: ZwiftPowerEventListItem[] };
   return Array.isArray(payload?.data) ? payload.data : [];
 }
@@ -237,7 +285,7 @@ export async function fetchZwiftPowerEventSignups(
   );
   if (res.status === 401) throw new AuthError('Session expired.');
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Failed to load ZwiftPower event signups (${res.status}).`);
+  if (!res.ok) await throwZpResponseError(res, 'Failed to load ZwiftPower event signups');
   const payload = (await res.json()) as
     | ZwiftPowerEventSignupEntry[]
     | { data?: ZwiftPowerEventSignupEntry[] };

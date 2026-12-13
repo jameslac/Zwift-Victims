@@ -513,6 +513,22 @@ export interface ZwiftRacingUpcomingEvent {
   [key: string]: unknown;
 }
 
+export interface ZwiftRacingRiderSignup extends ZwiftRacingUpcomingEvent {
+  penId?: string;
+  penName?: string;
+  rating?: number;
+  hasEventPage?: boolean;
+  isPrivate?: boolean;
+}
+
+export interface ZwiftRacingRiderRacesResponse {
+  rider: ZwiftRacingRider | null;
+  days: number | null;
+  results: ZwiftRacingRaceEntry[];
+  truncated: boolean;
+  signups: ZwiftRacingRiderSignup[];
+}
+
 export async function fetchZwiftRacingEvent(
   accessToken: string,
   eventId: string | number,
@@ -629,6 +645,9 @@ export interface ZwiftRacingTierPopulationResponse {
   [key: string]: unknown;
 }
 
+const riderRacesCache = new Map<number, ZwiftRacingRiderRacesResponse>();
+const riderRacesInFlight = new Map<number, Promise<ZwiftRacingRiderRacesResponse>>();
+
 const riderRankingsCache = new Map<number, ZwiftRacingRiderRankingsResponse | null>();
 const riderRankingsInFlight = new Map<number, Promise<ZwiftRacingRiderRankingsResponse | null>>();
 
@@ -640,6 +659,67 @@ const tierPopulationInFlight = new Map<
   ZwiftRacingCompetitionId,
   Promise<ZwiftRacingTierPopulationResponse | null>
 >();
+
+export function getCachedZwiftRacingRiderRaces(
+  riderId: number,
+): ZwiftRacingRiderRacesResponse | undefined {
+  return riderRacesCache.get(riderId);
+}
+
+export function clearZwiftRacingCaches(): void {
+  riderRacesCache.clear();
+  riderRankingsCache.clear();
+  tierPopulationCache.clear();
+}
+
+export async function fetchZwiftRacingRiderRaces(
+  accessToken: string,
+  riderId: number,
+  options: { forceRefresh?: boolean } = {},
+): Promise<ZwiftRacingRiderRacesResponse> {
+  if (!options.forceRefresh) {
+    const cached = riderRacesCache.get(riderId);
+    if (cached) return cached;
+    const existing = riderRacesInFlight.get(riderId);
+    if (existing) return existing;
+  }
+
+  const req = (async () => {
+    const res = await fetch(`/api/zwiftracing/riders/${riderId}/races`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.status === 401) throw new AuthError('Session expired.');
+    if (res.status === 404) {
+      const empty: ZwiftRacingRiderRacesResponse = {
+        rider: null,
+        days: null,
+        results: [],
+        truncated: false,
+        signups: [],
+      };
+      riderRacesCache.set(riderId, empty);
+      return empty;
+    }
+    if (!res.ok) throw new Error(`Failed to load ZwiftRacing.app race history (${res.status}).`);
+    const payload = (await res.json()) as Partial<ZwiftRacingRiderRacesResponse>;
+    const normalized: ZwiftRacingRiderRacesResponse = {
+      rider: payload.rider ?? null,
+      days: typeof payload.days === 'number' ? payload.days : null,
+      results: Array.isArray(payload.results) ? payload.results : [],
+      truncated: payload.truncated === true,
+      signups: Array.isArray(payload.signups) ? payload.signups : [],
+    };
+    riderRacesCache.set(riderId, normalized);
+    return normalized;
+  })().finally(() => {
+    if (riderRacesInFlight.get(riderId) === req) {
+      riderRacesInFlight.delete(riderId);
+    }
+  });
+
+  riderRacesInFlight.set(riderId, req);
+  return req;
+}
 
 async function fetchNullableCached<K, V>(
   key: K,

@@ -14,21 +14,33 @@ import {
   extractZwiftRacingData,
   extractZwiftRacingEventData,
   extractZwiftRacingRiderRankings,
+  extractZwiftRacingRiderRaces,
   extractZwiftRacingTierPopulation,
   extractZwiftRacingUpcomingEvents,
 } from './seroval';
 import {
+  ZWIFTPOWER_BASE,
   ZWIFT_API_BASE,
   ZWIFT_AUTH_URL,
   ZWIFT_CLIENT_ID,
+  authenticateZwiftPower,
+  buildClearZpSessionSetCookie,
+  buildZpSessionSetCookie,
+  decodeZpSessionCookie,
   downloadActivityFitBuffer,
+  encodeZpSessionCookie,
   extractBearerToken,
   fetchValidatedExternal,
   fetchZwiftActivityMeta,
   fetchZwiftPowerWithCookies,
   fetchZwiftRacingHtml,
+  getZwiftPowerCookies,
+  hasCloudFrontCookies,
+  isCloudFrontAuthErrorXml,
+  isCloudFrontPolicyExpired,
   isForbiddenCrossOrigin,
   jsonResponse,
+  refreshZwiftPowerUserCookies,
   validateExternalHttpsUrl,
 } from './zwiftUpstream';
 
@@ -166,8 +178,10 @@ async function requireVerifiedZwiftAuth(request: Request): Promise<Response | nu
 /**
  * Stateless relay for the Zwift token endpoint. Credentials are forwarded
  * upstream and never logged or stored. Only password/refresh_token grants allowed.
+ * On password login, also runs best-effort ZwiftPower SSO and stores the
+ * resulting session cookies in an HttpOnly cookie scoped to `/api/zwiftpower`.
  */
-async function handleToken(request: Request): Promise<Response> {
+async function handleToken(request: Request, url: URL): Promise<Response> {
   if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
 
   const incoming = await request.formData().catch(() => null);
@@ -175,11 +189,15 @@ async function handleToken(request: Request): Promise<Response> {
 
   const grantType = incoming.get('grant_type');
   const body = new URLSearchParams({ client_id: ZWIFT_CLIENT_ID });
+  let username = '';
+  let password = '';
 
   if (grantType === 'password') {
+    username = String(incoming.get('username') ?? '');
+    password = String(incoming.get('password') ?? '');
     body.set('grant_type', 'password');
-    body.set('username', String(incoming.get('username') ?? ''));
-    body.set('password', String(incoming.get('password') ?? ''));
+    body.set('username', username);
+    body.set('password', password);
   } else if (grantType === 'refresh_token') {
     body.set('grant_type', 'refresh_token');
     body.set('refresh_token', String(incoming.get('refresh_token') ?? ''));
@@ -193,9 +211,38 @@ async function handleToken(request: Request): Promise<Response> {
     body,
   });
   const text = await upstream.text();
+  const headers = new Headers({
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+  });
+
+  if (upstream.ok && grantType === 'password' && username && password) {
+    const zpCookies = await authenticateZwiftPower(username, password).catch(() => null);
+    if (zpCookies) {
+      const encoded = encodeZpSessionCookie(zpCookies);
+      if (encoded) {
+        headers.append(
+          'Set-Cookie',
+          buildZpSessionSetCookie(encoded, url.protocol === 'https:'),
+        );
+      }
+    }
+  }
+
   return new Response(text, {
     status: upstream.status,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    headers,
+  });
+}
+
+function handleLogout(request: Request, url: URL): Response {
+  if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Set-Cookie': buildClearZpSessionSetCookie(url.protocol === 'https:'),
+    },
   });
 }
 
@@ -244,7 +291,7 @@ async function handleCoreApi(
   });
 }
 
-async function handleZwiftPower(request: Request, path: string): Promise<Response> {
+async function handleZwiftPower(request: Request, path: string, url: URL): Promise<Response> {
   if (request.method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405);
   if (!ZWIFTPOWER_ALLOWLIST.some((re) => re.test(path))) {
     return jsonResponse({ error: 'not_allowed' }, 403);
@@ -253,24 +300,72 @@ async function handleZwiftPower(request: Request, path: string): Promise<Respons
   const authError = await requireVerifiedZwiftAuth(request);
   if (authError) return authError;
 
-  let upstream = await fetchZwiftPowerWithCookies(path, false);
-  if (upstream.status === 403) {
-    await upstream.body?.cancel();
-    upstream = await fetchZwiftPowerWithCookies(path, true);
+  const userCookies = decodeZpSessionCookie(request);
+  let activeCookies: string | null = userCookies;
+  let refreshedEncoded: string | null = null;
+  let preReadBody: string | null = null;
+  let upstream: Response;
+
+  if (userCookies) {
+    upstream = await fetch(`${ZWIFTPOWER_BASE}${path}`, {
+      headers: { Accept: 'application/json', Cookie: userCookies },
+    });
+    if (upstream.status === 403) {
+      preReadBody = await upstream.text().catch(() => '');
+      const refreshed = await refreshZwiftPowerUserCookies(userCookies);
+      if (refreshed) {
+        activeCookies = refreshed;
+        refreshedEncoded = encodeZpSessionCookie(refreshed);
+        preReadBody = null;
+        upstream = await fetch(`${ZWIFTPOWER_BASE}${path}`, {
+          headers: { Accept: 'application/json', Cookie: refreshed },
+        });
+      }
+    }
+  } else {
+    upstream = await fetchZwiftPowerWithCookies(path, false);
+    if (upstream.status === 403) {
+      await upstream.body?.cancel();
+      upstream = await fetchZwiftPowerWithCookies(path, true);
+    }
+    activeCookies = await getZwiftPowerCookies(false).catch(() => null);
   }
 
   const contentType = upstream.headers.get('Content-Type') ?? 'application/json';
   if (upstream.status === 403 || upstream.status === 404 || contentType.includes('xml')) {
-    await upstream.body?.cancel();
+    const bodyText = preReadBody ?? (await upstream.text().catch(() => ''));
+    const isAuthFailure =
+      isCloudFrontAuthErrorXml(bodyText) ||
+      (upstream.status === 403 &&
+        (!hasCloudFrontCookies(activeCookies) || isCloudFrontPolicyExpired(activeCookies)));
+    if (isAuthFailure) {
+      return jsonResponse(
+        {
+          error: 'zwiftpower_auth_required',
+          code: userCookies ? 'session_expired' : 'missing_session',
+          message: userCookies
+            ? 'ZwiftPower session expired — sign out and sign back in to restore full multi-year ZwiftPower history.'
+            : 'ZwiftPower requires sign-in — sign out and sign back in to restore full multi-year ZwiftPower history.',
+        },
+        503,
+      );
+    }
     return jsonResponse({ error: 'zwiftpower_not_found' }, 404);
   }
 
+  const headers = new Headers({
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+  });
+  if (refreshedEncoded) {
+    headers.append(
+      'Set-Cookie',
+      buildZpSessionSetCookie(refreshedEncoded, url.protocol === 'https:'),
+    );
+  }
   return new Response(upstream.body, {
     status: upstream.status,
-    headers: {
-      'Content-Type': contentType,
-      'Cache-Control': 'no-store',
-    },
+    headers,
   });
 }
 
@@ -283,19 +378,28 @@ async function handleZwiftRacing(
 
   const upcomingEventsMatch = path === '/events';
   const refRanksMatch = path === '/reference/ranks';
+  const riderRacesMatch =
+    upcomingEventsMatch || refRanksMatch ? null : path.match(/^\/riders\/(\d+)\/races$/);
   const riderRankingsMatch =
-    upcomingEventsMatch || refRanksMatch ? null : path.match(/^\/riders\/(\d+)\/rankings$/);
+    upcomingEventsMatch || refRanksMatch || riderRacesMatch
+      ? null
+      : path.match(/^\/riders\/(\d+)\/rankings$/);
   const riderMatch =
-    upcomingEventsMatch || refRanksMatch || riderRankingsMatch
+    upcomingEventsMatch || refRanksMatch || riderRacesMatch || riderRankingsMatch
       ? null
       : path.match(/^\/riders\/(\d+)$/);
   const eventMatch =
-    upcomingEventsMatch || refRanksMatch || riderRankingsMatch || riderMatch
+    upcomingEventsMatch ||
+    refRanksMatch ||
+    riderRacesMatch ||
+    riderRankingsMatch ||
+    riderMatch
       ? null
       : path.match(/^\/events\/(\d+)$/);
   if (
     !upcomingEventsMatch &&
     !refRanksMatch &&
+    !riderRacesMatch &&
     !riderRankingsMatch &&
     !riderMatch &&
     !eventMatch
@@ -325,6 +429,16 @@ async function handleZwiftRacing(
     const data = extractZwiftRacingTierPopulation(htmlOrErr);
     if (!data) {
       return jsonResponse({ error: 'zwiftracing_ranks_not_found' }, 404);
+    }
+    return jsonResponse(data, 200);
+  }
+
+  if (riderRacesMatch) {
+    const htmlOrErr = await fetchZwiftRacingHtml(`/riders/${riderRacesMatch[1]}/races`);
+    if (htmlOrErr instanceof Response) return htmlOrErr;
+    const data = extractZwiftRacingRiderRaces(htmlOrErr);
+    if (!data.rider && data.results.length === 0 && data.signups.length === 0) {
+      return jsonResponse({ error: 'zwiftracing_rider_races_not_found' }, 404);
     }
     return jsonResponse(data, 200);
   }
@@ -523,7 +637,8 @@ export default {
       return handleMcpTokensApi(request, env, url.pathname.slice('/api/mcp/tokens'.length));
     }
 
-    if (url.pathname === '/api/zwift/auth/token') return handleToken(request);
+    if (url.pathname === '/api/zwift/auth/token') return handleToken(request, url);
+    if (url.pathname === '/api/zwift/auth/logout') return handleLogout(request, url);
 
     const fitMatch = url.pathname.match(/^\/api\/zwift\/activities\/(\d+)\/fit$/);
     if (fitMatch) {
@@ -540,7 +655,7 @@ export default {
     }
 
     if (url.pathname.startsWith('/api/zwiftpower/')) {
-      return handleZwiftPower(request, url.pathname.slice('/api/zwiftpower'.length));
+      return handleZwiftPower(request, url.pathname.slice('/api/zwiftpower'.length), url);
     }
 
     if (url.pathname.startsWith('/api/zwiftracing/')) {

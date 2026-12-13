@@ -4,10 +4,13 @@ import {
   fetchZwiftPowerRiderSignups,
 } from '../api/zwiftPower';
 import type { ZwiftPowerEventListItem, ZwiftPowerEventSignupEntry } from '../api/zwiftPower';
+import { fetchZwiftRacingRiderRaces } from '../api/zwiftRacing';
+import type { ZwiftRacingRiderSignup } from '../api/zwiftRacing';
 import { useAuth } from '../auth/AuthContext';
 import type { FavoriteRider } from './FavoritesContext';
 import {
   normalizeZpEventToCalendarEvent,
+  normalizeZrOnlyEvent,
   penLabelFromNumber,
 } from './eventCalendar';
 import type { CalendarEvent, VictimInEvent } from './eventCalendar';
@@ -25,6 +28,11 @@ interface CacheEntry<T> {
 
 const riderSignupsCache = new Map<number, CacheEntry<ZwiftPowerEventListItem[]>>();
 const eventSignupsCache = new Map<string, CacheEntry<ZwiftPowerEventSignupEntry[]>>();
+
+export function clearVictimSignupsCaches(): void {
+  riderSignupsCache.clear();
+  eventSignupsCache.clear();
+}
 
 function isFresh<T>(entry: CacheEntry<T> | undefined, now = Date.now()): entry is CacheEntry<T> {
   return Boolean(entry && now - entry.fetchedAt < SIGNUPS_TTL_MS);
@@ -65,7 +73,9 @@ export interface GroupedVictimEvent {
 
 interface RawVictimSignupsResult {
   rawByRider: Map<number, ZwiftPowerEventListItem[]>;
+  zrSignupsByRider: Map<number, ZwiftRacingRiderSignup[]>;
   penLookupByEvent: Map<string, Map<number, { pen?: string; count: number }>>;
+  usedZrFallback: boolean;
   errorCount: number;
   fetchedAt: number;
 }
@@ -131,7 +141,9 @@ export function useVictimSignups(
     (async () => {
       const token = await getAccessToken();
       let errorCount = 0;
+      let usedZrFallback = false;
       const rawByRider = new Map<number, ZwiftPowerEventListItem[]>();
+      const zrSignupsByRider = new Map<number, ZwiftRacingRiderSignup[]>();
       const penLookupByEvent = new Map<string, Map<number, { pen?: string; count: number }>>();
 
       await runWithConcurrency(targetRiderIds, SIGNUP_CONCURRENCY, async (riderId) => {
@@ -145,8 +157,16 @@ export function useVictimSignups(
           riderSignupsCache.set(riderId, { data: items, fetchedAt: Date.now() });
           rawByRider.set(riderId, items);
         } catch {
-          errorCount += 1;
-          rawByRider.set(riderId, []);
+          try {
+            const zrData = await fetchZwiftRacingRiderRaces(token, riderId, {
+              forceRefresh: reloadNonce > 0,
+            });
+            usedZrFallback = true;
+            zrSignupsByRider.set(riderId, zrData.signups);
+          } catch {
+            errorCount += 1;
+            rawByRider.set(riderId, []);
+          }
         }
       });
 
@@ -182,7 +202,9 @@ export function useVictimSignups(
         loading: eventsToEnrich.some((eid) => !penLookupByEvent.has(eid)),
         data: {
           rawByRider: new Map(rawByRider),
+          zrSignupsByRider: new Map(zrSignupsByRider),
           penLookupByEvent: new Map(penLookupByEvent),
+          usedZrFallback,
           errorCount,
           fetchedAt: Date.now(),
         },
@@ -207,7 +229,9 @@ export function useVictimSignups(
         loading: false,
         data: {
           rawByRider,
+          zrSignupsByRider,
           penLookupByEvent,
+          usedZrFallback,
           errorCount,
           fetchedAt: Date.now(),
         },
@@ -219,7 +243,9 @@ export function useVictimSignups(
           loading: false,
           data: {
             rawByRider: new Map(),
+            zrSignupsByRider: new Map(),
             penLookupByEvent: new Map(),
+            usedZrFallback: false,
             errorCount: 1,
             fetchedAt: Date.now(),
           },
@@ -250,6 +276,13 @@ export function useVictimSignups(
     for (const item of raw.rawByRider.get(ownProfileId) ?? []) {
       const eid = String(item.zid ?? item.DT_RowId ?? '').trim();
       const tm = typeof item.tm === 'number' ? item.tm : Number(item.tm);
+      if (eid && Number.isFinite(tm) && tm >= cutoffSec) {
+        mySignedUpEventIds.add(eid);
+      }
+    }
+    for (const zrItem of raw.zrSignupsByRider.get(ownProfileId) ?? []) {
+      const eid = String(zrItem.eventId ?? '').trim();
+      const tm = typeof zrItem.time === 'number' ? zrItem.time : Number(zrItem.time);
       if (eid && Number.isFinite(tm) && tm >= cutoffSec) {
         mySignedUpEventIds.add(eid);
       }
@@ -305,6 +338,31 @@ export function useVictimSignups(
         }
       }
 
+      for (const zrSignup of raw.zrSignupsByRider.get(rival.id) ?? []) {
+        const normalized = normalizeZrOnlyEvent(zrSignup);
+        if (!normalized || normalized.startSec < cutoffSec) continue;
+        if (seenForRider.has(normalized.eventId)) continue;
+        seenForRider.add(normalized.eventId);
+
+        if (!eventById.has(normalized.eventId)) {
+          eventById.set(normalized.eventId, normalized);
+        }
+
+        const rawPen = (zrSignup.penId ?? zrSignup.penName ?? '').trim().toUpperCase();
+        const pen = rawPen || undefined;
+        riderUpcoming.push({
+          event: normalized,
+          pen,
+          userAlsoSignedUp: mySignedUpEventIds.has(normalized.eventId),
+        });
+
+        const existingVictims = victimsByEventId.get(normalized.eventId) ?? [];
+        if (!existingVictims.some((v) => v.rider.id === rival.id)) {
+          existingVictims.push({ rider: rival, pen });
+          victimsByEventId.set(normalized.eventId, existingVictims);
+        }
+      }
+
       riderUpcoming.sort((a, b) => a.event.startSec - b.event.startSec);
       signupsByRiderId.set(rival.id, riderUpcoming);
     }
@@ -338,6 +396,7 @@ export function useVictimSignups(
   return {
     ...derived,
     loading: ownProfileId > 0 && (entry.key !== requestKey || entry.loading),
+    usedZrFallback: entry.key === requestKey ? Boolean(entry.data?.usedZrFallback) : false,
     errorCount: entry.key === requestKey ? (entry.data?.errorCount ?? 0) : 0,
     lastUpdatedAt: entry.key === requestKey ? (entry.data?.fetchedAt ?? null) : null,
     refresh,

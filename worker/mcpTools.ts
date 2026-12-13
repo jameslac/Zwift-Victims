@@ -9,6 +9,7 @@ import type {
 import type { ZwiftPowerRaceEntry } from '../src/api/zwiftPower';
 import type {
   ZwiftRacingEventPen,
+  ZwiftRacingRaceEntry,
   ZwiftRacingRiderResponse,
 } from '../src/api/zwiftRacing';
 import { finitePositive, mergedRaceToExportItem, roundTo } from '../src/lib/activityExport';
@@ -45,6 +46,7 @@ import {
   fetchZwiftRacingEventData,
   fetchZwiftRacingRankingsData,
   fetchZwiftRacingRiderData,
+  fetchZwiftRacingRiderRacesData,
 } from './zwiftUpstream';
 
 export interface McpToolDefinition {
@@ -586,6 +588,17 @@ function formatActivitySummary(entry: MergedRace, riderId: number) {
   };
 }
 
+async function loadMcpZrRaces(riderId: number): Promise<ZwiftRacingRaceEntry[]> {
+  const racesRes = await fetchZwiftRacingRiderRacesData(riderId).catch(() => null);
+  if (racesRes && Array.isArray(racesRes.results) && racesRes.results.length > 0) {
+    return racesRes.results as unknown as ZwiftRacingRaceEntry[];
+  }
+  const overviewRes = await fetchZwiftRacingRiderData(riderId).catch(
+    (): ZwiftRacingRiderResponse => ({ rider: null, overview: null }),
+  );
+  return Array.isArray(overviewRes.overview?.history) ? overviewRes.overview.history : [];
+}
+
 async function handleGetActivities(args: Record<string, unknown>, session: McpSession) {
   const typeFilter = normalizeTypeFilter(args.type);
   const fromMs = parseDateBoundMs(args.fromDate, false, 'fromDate');
@@ -597,13 +610,11 @@ async function handleGetActivities(args: Record<string, unknown>, session: McpSe
   const limit = parseBoundedInt(args.limit, 20, 1, 50, 'limit');
   const offset = parseBoundedInt(args.offset, 0, 0, 1000, 'offset');
 
-  const [zpPayload, zrData, page0, page1] = await Promise.all([
+  const [zpPayload, zrHistory, page0, page1] = await Promise.all([
     fetchZwiftPowerJson<{ data?: ZwiftPowerRaceEntry[] }>(
       `/cache3/profile/${session.riderId}_all.json`,
     ).catch(() => null),
-    fetchZwiftRacingRiderData(session.riderId).catch(
-      (): ZwiftRacingRiderResponse => ({ rider: null, overview: null }),
-    ),
+    loadMcpZrRaces(session.riderId),
     fetchZwiftActivitiesPage(session, 0, 50),
     fetchZwiftActivitiesPage(session, 50, 50),
   ]);
@@ -627,7 +638,6 @@ async function handleGetActivities(args: Record<string, unknown>, session: McpSe
   }
 
   const zpRaces = Array.isArray(zpPayload?.data) ? zpPayload.data : [];
-  const zrHistory = Array.isArray(zrData.overview?.history) ? zrData.overview.history : [];
   const merged = mergeActivities(zpRaces, zrHistory, activities);
 
   const filtered = merged.filter((entry) => {
@@ -665,6 +675,13 @@ async function handleGetActivities(args: Record<string, unknown>, session: McpSe
     offset,
     returned: page.length,
     hasMore: offset + page.length < filtered.length,
+    ...(zpPayload === null
+      ? {
+          warnings: [
+            'ZwiftPower history unavailable; race results reflect ZwiftRacing.app (last 365 days, up to 500 races) and recent Zwift Core activities only.',
+          ],
+        }
+      : {}),
     activities: page.map((entry) => formatActivitySummary(entry, session.riderId)),
   };
 }
@@ -682,19 +699,16 @@ async function handleGetActivityDetail(args: Record<string, unknown>, session: M
     id_str: getActivityIdStr(meta as ZwiftActivity) ?? activityId,
   };
 
-  const [meRes, zpPayload, zrData] = await Promise.all([
+  const [meRes, zpPayload, zrHistory] = await Promise.all([
     withZwiftAuthRetry(session, (token) => fetchZwiftMeProfile(token)),
     fetchZwiftPowerJson<{ data?: ZwiftPowerRaceEntry[] }>(
       `/cache3/profile/${session.riderId}_all.json`,
     ).catch(() => null),
-    fetchZwiftRacingRiderData(session.riderId).catch(
-      (): ZwiftRacingRiderResponse => ({ rider: null, overview: null }),
-    ),
+    loadMcpZrRaces(session.riderId),
   ]);
 
   const profile = meRes.ok ? meRes.profile : undefined;
   const zpRaces = Array.isArray(zpPayload?.data) ? zpPayload.data : [];
-  const zrHistory = Array.isArray(zrData.overview?.history) ? zrData.overview.history : [];
   const merged = mergeActivities(zpRaces, zrHistory, [activityCandidate]);
 
   const linkedEventId = detail.eventInfo?.id ? String(detail.eventInfo.id) : undefined;

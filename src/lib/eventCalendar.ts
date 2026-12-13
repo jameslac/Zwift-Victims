@@ -410,7 +410,7 @@ export function normalizeZpEventToCalendarEvent(
   };
 }
 
-function normalizeZrOnlyEvent(zr: ZwiftRacingUpcomingEvent): CalendarEvent | null {
+export function normalizeZrOnlyEvent(zr: ZwiftRacingUpcomingEvent): CalendarEvent | null {
   const eventId = cleanStr(zr.eventId);
   const startSec = finiteNum(zr.time);
   if (!eventId || startSec === undefined || startSec <= 0) return null;

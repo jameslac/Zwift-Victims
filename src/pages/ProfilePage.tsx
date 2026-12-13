@@ -145,6 +145,8 @@ export default function ProfilePage({
 
   const { zpState, zrState } = useRiderRideHistory(profile.id, {
     includeActivities: false,
+    includeZrOverview: true,
+    includeZrRaces: false,
   });
 
   const [powerProfileState, setPowerProfileState] = useState<AsyncState<ZwiftPowerProfile> | null>(
