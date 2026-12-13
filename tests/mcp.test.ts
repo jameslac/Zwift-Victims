@@ -1832,6 +1832,7 @@ test('ZwiftPower 3-leg SSO on login sets HttpOnly cookie, forwards CloudFront co
   const env = createEnv();
 
   let allowSso = true;
+  let seenLeg1Cookie = '';
   let seenAuthCookieOnFormPost = '';
   let seenFormPostBody = '';
   let seenPostHeaders: Record<string, string> = {};
@@ -1860,13 +1861,21 @@ test('ZwiftPower 3-leg SSO on login sets HttpOnly cookie, forwards CloudFront co
       return new Response('Upstream down', { status: 502 });
     }
 
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/') {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_k=; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=seed0; Path=/');
+      h.append('Set-Cookie', 'CloudFront-Policy=deleted; Max-Age=0');
+      return new Response('<html>ZP</html>', { status: 200, headers: h });
+    }
+
     if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php') {
+      seenLeg1Cookie = reqCookie;
       const h = new Headers({
         Location:
-          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&state=abc',
+          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&redirect_uri=https%3A%2F%2Fzwiftpower.com%2Fapp.php%2Fuser%2Foauth%2Fauthenticate%2Foauthzpsso&state=abc',
       });
-      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
-      h.append('Set-Cookie', 'phpbb3_lswlk_sid=seed1; Path=/');
       return new Response('', { status: 302, headers: h });
     }
 
@@ -1950,6 +1959,8 @@ test('ZwiftPower 3-leg SSO on login sets HttpOnly cookie, forwards CloudFront co
     );
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.headers.get('X-ZP-SSO-Status'), 'ok_cf');
+    assert.ok(seenLeg1Cookie.includes('phpbb3_lswlk_sid=seed0'));
+    assert.equal(seenLeg1Cookie.includes('CloudFront-Policy=deleted'), false);
     assert.ok(seenAuthCookieOnFormPost.includes('AUTH_SESSION_ID=kc1'));
     assert.ok(seenFormPostBody.includes('csrf_tok=v123'));
     assert.match(seenPostHeaders.userAgent, /Chrome\//);

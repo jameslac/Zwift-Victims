@@ -322,10 +322,29 @@ export async function authenticateZwiftPower(
   const deadline = AbortSignal.timeout(15000);
 
   try {
-    // Leg 1: seed ZwiftPower phpBB session and follow OAuth redirect to secure.zwift.com
-    const leg1Res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, {
+    // Leg 0: pre-seed phpBB session cookies on `/` so Leg 1 enters cookie mode and omits `?sid=`
+    // from the OAuth `redirect_uri` sent to Keycloak (otherwise Leg 3's cookie-mode token exchange
+    // computes `redirect_uri` without `?sid=`, causing Keycloak redirect_uri mismatch).
+    const leg0Res = await fetch(`${ZWIFTPOWER_BASE}/`, {
       redirect: 'manual',
       headers: ZP_BROWSER_HEADERS,
+      signal: deadline,
+    }).catch(() => null);
+    if (leg0Res) {
+      mergeSetCookies(zpJar, leg0Res.headers);
+      await leg0Res.body?.cancel();
+    }
+
+    // Leg 1: initiate ZwiftPower OAuth redirect to secure.zwift.com with pre-seeded phpBB cookies
+    const leg1Headers: Record<string, string> = {
+      ...ZP_BROWSER_HEADERS,
+      Referer: `${ZWIFTPOWER_BASE}/`,
+    };
+    const zpCookie1 = serializeCookieJar(zpJar);
+    if (zpCookie1) leg1Headers.Cookie = zpCookie1;
+    const leg1Res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, {
+      redirect: 'manual',
+      headers: leg1Headers,
       signal: deadline,
     });
     mergeSetCookies(zpJar, leg1Res.headers);
@@ -338,6 +357,7 @@ export async function authenticateZwiftPower(
 
     const leg2Url = resolveSsoRedirect(leg1Location, ZWIFTPOWER_COOKIE_SEED_URL, ['secure.zwift.com']);
     if (!leg2Url) return { cookies: null, status: 'err_leg1_bad_loc' };
+    const leg1RedirectHasSid = /[?&]sid=/i.test(leg2Url.searchParams.get('redirect_uri') ?? '');
 
     // Leg 2a: fetch Keycloak HTML login form
     const leg2Headers: Record<string, string> = {
@@ -529,7 +549,7 @@ export async function authenticateZwiftPower(
     }
     const finalSid = extractPhpbbSid(zpJar);
     const sidState = !leg1Sid ? 'none' : !finalSid ? 'lost' : finalSid === leg1Sid ? 'same' : 'changed';
-    const rawUnauth = `err_leg3_unauth_h${hopsRun}_s${lastStatus}_${hopTrace.join('__')}_sid_${sidState}_p_${lastPageTag}`;
+    const rawUnauth = `err_leg3_unauth_h${hopsRun}_s${lastStatus}_${hopTrace.join('__')}_sid_${sidState}${leg1RedirectHasSid ? '_ruri_sid' : ''}_p_${lastPageTag}`;
     return {
       cookies: null,
       status: rawUnauth.replace(/[^a-z0-9_]/gi, '_').slice(0, 180),
