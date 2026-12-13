@@ -10,7 +10,7 @@ import {
   formatEventDateTimeShort,
 } from '../lib/eventCalendar';
 import { computeHeadToHead } from '../lib/headToHead';
-import type { HeadToHeadOutcome } from '../lib/headToHead';
+import type { HeadToHeadOutcome, HeadToHeadRace } from '../lib/headToHead';
 import type { MergedRace } from '../lib/rideHistory';
 import { formatDistance } from '../lib/units';
 import type { UnitSystem } from '../lib/units';
@@ -50,15 +50,22 @@ function categoryBadgeTone(cat: string | undefined): string {
   }
 }
 
-function placeTone(outcome: HeadToHeadOutcome, side: 'profile' | 'friend'): string {
+function placeTone(outcome: HeadToHeadOutcome, side: 'profile' | 'friend', isDnf = false): string {
   if (side === 'profile') {
     if (outcome === 'win') return 'text-emerald-300 font-bold';
     if (outcome === 'loss') return 'text-red-300 font-bold';
     return 'text-slate-200 font-semibold';
   }
+  if (isDnf) return 'text-amber-300/90 font-semibold';
   if (outcome === 'win') return 'text-slate-400';
   if (outcome === 'loss') return 'text-slate-200 font-semibold';
   return 'text-slate-200 font-semibold';
+}
+
+function dnfTooltip(race: HeadToHeadRace, isDnf: boolean | undefined): string | undefined {
+  if (!isDnf || race.dnfCompletionRatio == null) return undefined;
+  const pct = Math.min(99, Math.max(1, Math.round(race.dnfCompletionRatio * 100)));
+  return `Did not finish after ${pct}% of the race (≥25% counts as a loss)`;
 }
 
 function VictimRow({
@@ -142,6 +149,7 @@ function VictimRow({
     ),
   );
   const hasTimeFallback = Boolean(summary?.races.some((r) => r.usedTimeFallback));
+  const hasDnfResult = Boolean(summary?.races.some((r) => r.profileDnf || r.friendDnf));
 
   return (
     <article className="rounded-2xl bg-slate-950/75 border border-slate-800 hover:border-slate-700/90 transition-colors overflow-hidden">
@@ -417,16 +425,30 @@ function VictimRow({
                             </span>
                           </div>
                           <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-800/70">
-                            <div className="flex items-center justify-between rounded-lg bg-slate-900/80 px-2.5 py-1.5">
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
                               <span className="text-slate-400">You</span>
-                              <span className={placeTone(race.outcome, 'profile')}>
+                              <span
+                                className={`whitespace-nowrap shrink-0 ${placeTone(
+                                  race.outcome,
+                                  'profile',
+                                  race.profileDnf,
+                                )}`}
+                                title={dnfTooltip(race, race.profileDnf)}
+                              >
                                 {race.profileStatus}
                                 {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between rounded-lg bg-slate-900/80 px-2.5 py-1.5">
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/80 px-2.5 py-1.5">
                               <span className="text-slate-400 truncate mr-1">{friendShortName}</span>
-                              <span className={placeTone(race.outcome, 'friend')}>
+                              <span
+                                className={`whitespace-nowrap shrink-0 ${placeTone(
+                                  race.outcome,
+                                  'friend',
+                                  race.friendDnf,
+                                )}`}
+                                title={dnfTooltip(race, race.friendDnf)}
+                              >
                                 {race.friendStatus}
                                 {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
                               </span>
@@ -443,7 +465,7 @@ function VictimRow({
                       <colgroup>
                         <col className="w-28" />
                         <col />
-                        <col className="w-24" />
+                        <col className="w-28" />
                         <col className="w-28" />
                       </colgroup>
                       <thead>
@@ -475,7 +497,9 @@ function VictimRow({
                               className={`py-2 px-2 text-right whitespace-nowrap align-middle ${placeTone(
                                 race.outcome,
                                 'profile',
+                                race.profileDnf,
                               )}`}
+                              title={dnfTooltip(race, race.profileDnf)}
                             >
                               {race.profileStatus}
                               {!race.profileUsedTruePlace && race.profilePlace != null ? '*' : ''}
@@ -484,7 +508,9 @@ function VictimRow({
                               className={`py-2 pl-2 text-right whitespace-nowrap align-middle ${placeTone(
                                 race.outcome,
                                 'friend',
+                                race.friendDnf,
                               )}`}
+                              title={dnfTooltip(race, race.friendDnf)}
                             >
                               {race.friendStatus}
                               {!race.friendUsedTruePlace && race.friendPlace != null ? '*' : ''}
@@ -506,6 +532,13 @@ function VictimRow({
                     <p className="text-[11px] text-slate-500">
                       Finish time is shown where category placing is unavailable (e.g., ZwiftPower
                       group-ride-tagged TTTs).
+                    </p>
+                  )}
+
+                  {hasDnfResult && (
+                    <p className="text-[11px] text-slate-500">
+                      Mid-race DNFs count as a loss once a rider completes at least 25% of the race;
+                      early quits and DQs are excluded.
                     </p>
                   )}
                 </>

@@ -111,6 +111,9 @@ ZwiftPower's native head-to-head and win-loss statistics often fail to count rac
 2. **Race Exclusions & Filters (Team Races, TTTs, Group Rides):**
    - **Team Events (e.g., ZRL / WTRL Team Time Trials or Points Races where friends ride as teammates):** Can be excluded automatically via event title/type tags (e.g. matching `ZRL`, `WTRL`, `TTT`) or toggled off via a manual "Exclude Race / Team Event" list.
    - **Category / Subgroup Options:** Support toggling whether comparisons apply only when racing in the **same category/subgroup** or across **overall event time**.
+3. **Mid-Race DNF, Double-DNF, and DQ Rules (`src/lib/headToHead.ts`):**
+   - **Disqualifications Excluded:** Races where either rider is disqualified (`zr.place.disqualified` or a non-empty `zp.penalty`, such as missing a stage in a multi-race Tiny Race series) are excluded from Head-to-Head counts.
+   - **25% Mid-Race DNF Threshold (`DEFAULT_DNF_MIN_COMPLETION_RATIO = 0.25`):** When one rider finishes cleanly in the same category and the other has `zr.place.didNotFinish === true`, the finisher is awarded a win (`DNF (XX%)`) only if the DNF rider completed at least **25%** of the race (`race.distance` vs. event/finisher distance, with `race.time` fallback when distance is unavailable; time-limited events use the finisher's distance when `<90%` of the nominal course distance). Early quits/mechanicals below 25% and double-DNFs are excluded.
 
 ### Feature 2: Ride History (At-a-Glance) vs. Event Detail (Click-In)
 
