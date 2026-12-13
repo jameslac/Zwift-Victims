@@ -2119,6 +2119,95 @@ test('ZwiftPower 3-leg SSO follows meta-refresh and upgrades http ZwiftPower red
   }
 });
 
+test('ZwiftPower 3-leg SSO emits zero-secret hop trace and sid state when Leg 3 lands on unauthenticated 200', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const originalFetch = globalThis.fetch;
+  const env = createEnv();
+
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/token')) {
+      return Response.json({
+        access_token: accessToken,
+        refresh_token: 'zwift-rt-1',
+        expires_in: 3600,
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php' && url.search.includes('oauthzpsso') && !url.search.includes('code=')) {
+      const h = new Headers({
+        Location:
+          'https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/auth?client_id=zwiftpower-public&state=abc',
+      });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=secret_seed_sid_111; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/protocol/openid-connect/auth')) {
+      const h = new Headers({ 'Content-Type': 'text/html' });
+      h.append('Set-Cookie', 'AUTH_SESSION_ID=kc1; Path=/');
+      return new Response(
+        '<form action="https://secure.zwift.com/auth/realms/zwift/login-actions/authenticate?s=1" method="post"></form>',
+        { status: 200, headers: h },
+      );
+    }
+    if (url.hostname === 'secure.zwift.com' && url.pathname.endsWith('/login-actions/authenticate')) {
+      return new Response('', {
+        status: 302,
+        headers: {
+          Location: 'https://zwiftpower.com/app.php/user/oauth/authenticate/oauthzpsso?code=ok&state=abc',
+        },
+      });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname.startsWith('/app.php/user/oauth/authenticate/')) {
+      const h = new Headers({
+        Location:
+          'https://zwiftpower.com/ucp.php?mode=login&login=external&oauth_service=oauthzpsso&code=ok&sid=secret_new_sid_222',
+      });
+      h.append('Set-Cookie', 'phpbb3_lswlk_u=1; Path=/');
+      h.append('Set-Cookie', 'phpbb3_lswlk_sid=secret_new_sid_222; Path=/');
+      return new Response('', { status: 302, headers: h });
+    }
+    if (url.hostname === 'zwiftpower.com' && url.pathname === '/ucp.php') {
+      return new Response(
+        '<div class="alert alert-danger">Unable to sign in with Zwift. Please try again.</div>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } },
+      );
+    }
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    const res = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'password',
+          username: 'jane@example.com',
+          password: 'secret-password',
+        }),
+      }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    const ssoStatus = res.headers.get('X-ZP-SSO-Status') ?? '';
+    assert.match(ssoStatus, /^err_leg3_unauth_h2_s200_/);
+    assert.ok(ssoStatus.includes('zp_app_302_sidq'));
+    assert.ok(ssoStatus.includes('zp_ucp_200'));
+    assert.ok(ssoStatus.includes('_sid_changed_'));
+    assert.ok(ssoStatus.endsWith('_p_zp_unable_signin'));
+    assert.equal(ssoStatus.includes('secret_'), false);
+    assert.equal(res.headers.getSetCookie().length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('GET /api/zwiftracing/riders/:id/races extracts 365d results, strips probability arrays, and preserves signups', async () => {
   const accessToken = makeFakeJwt({
     sub: 'rider-1001',

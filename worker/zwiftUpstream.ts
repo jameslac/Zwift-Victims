@@ -260,6 +260,46 @@ function classifyKeycloak200Html(html: string): string {
   return 'other';
 }
 
+function classifyPathTag(url: URL): string {
+  const host = url.hostname.toLowerCase();
+  const hostTag =
+    host === 'zwiftpower.com' || host === 'www.zwiftpower.com'
+      ? 'zp'
+      : host === 'secure.zwift.com'
+        ? 'kc'
+        : 'other';
+  const p = url.pathname.toLowerCase();
+  let pathTag = 'other';
+  if (p.startsWith('/app.php')) pathTag = 'app';
+  else if (p === '/ucp.php') pathTag = 'ucp';
+  else if (p === '/index.php' || p === '/') pathTag = 'index';
+  else if (p === '/events.php') pathTag = 'events';
+  else if (p.includes('/login-actions/')) pathTag = 'kc_action';
+  else if (p.includes('/protocol/openid-connect/')) pathTag = 'kc_oidc';
+  return `${hostTag}_${pathTag}`;
+}
+
+function classifyZp200Html(html: string): string {
+  if (/unable to sign in with zwift/i.test(html)) return 'zp_unable_signin';
+  if (/submitted form was invalid/i.test(html)) return 'zp_invalid_form';
+  if (/you have been successfully logged in|ucp\.php\?mode=logout/i.test(html)) {
+    return 'zp_logged_in';
+  }
+  if (/link.*account|connect.*zwift/i.test(html)) return 'zp_link_account';
+  if (/window\.location|location\.href|location\.replace/i.test(html)) return 'zp_js_redirect';
+  if (/<form\b/i.test(html)) return 'zp_form';
+  return 'zp_other';
+}
+
+function extractPhpbbSid(jar: Map<string, string>): string {
+  const std = jar.get('phpbb3_lswlk_sid');
+  if (std) return std;
+  for (const [k, v] of jar) {
+    if (/^phpbb3_[a-z0-9_]+_sid$/i.test(k) && v) return v;
+  }
+  return '';
+}
+
 function hasAuthenticatedZpCookie(jar: Map<string, string>, serialized: string): boolean {
   if (hasCloudFrontCookies(serialized)) return true;
   for (const [name, value] of jar) {
@@ -289,6 +329,7 @@ export async function authenticateZwiftPower(
       signal: deadline,
     });
     mergeSetCookies(zpJar, leg1Res.headers);
+    const leg1Sid = extractPhpbbSid(zpJar);
     const leg1Location = leg1Res.headers.get('Location');
     await leg1Res.body?.cancel();
     if (leg1Res.status < 300 || leg1Res.status >= 400) {
@@ -386,6 +427,8 @@ export async function authenticateZwiftPower(
     // Leg 3: follow callback redirects back to zwiftpower.com (strictly isolated jars per host)
     let lastStatus = 0;
     let hopsRun = 0;
+    const hopTrace: string[] = [];
+    let lastPageTag = 'none';
     for (let hop = 0; hop < 10 && nextUrl; hop++) {
       hopsRun = hop + 1;
       const host = nextUrl.hostname.toLowerCase();
@@ -403,21 +446,29 @@ export async function authenticateZwiftPower(
       mergeSetCookies(jar, hopRes.headers);
       lastStatus = hopRes.status;
       const loc = hopRes.headers.get('Location');
+      const locHasSid =
+        hopRes.status >= 300 && hopRes.status < 400 && Boolean(loc && /[?&]sid=/i.test(loc));
+      hopTrace.push(`${classifyPathTag(nextUrl)}_${hopRes.status}${locHasSid ? '_sidq' : ''}`);
 
       if (hopRes.status >= 300 && hopRes.status < 400) {
         await hopRes.body?.cancel();
         nextUrl = resolveSsoRedirect(loc, nextUrl.toString(), ZP_ALLOWED_HOSTS);
         continue;
       }
-      if (isZpHost && hopRes.status === 200) {
-        const hopHtml = await hopRes.text().catch(() => '');
-        const metaRaw = extractMetaRefreshUrl(hopHtml);
-        const metaUrl = metaRaw
-          ? resolveSsoRedirect(metaRaw, nextUrl.toString(), ZP_ALLOWED_HOSTS)
-          : null;
-        if (metaUrl && metaUrl.toString() !== nextUrl.toString()) {
-          nextUrl = metaUrl;
-          continue;
+      if (hopRes.status === 200) {
+        const body200 = await hopRes.text().catch(() => '');
+        if (isZpHost) {
+          lastPageTag = classifyZp200Html(body200);
+          const metaRaw = extractMetaRefreshUrl(body200);
+          const metaUrl = metaRaw
+            ? resolveSsoRedirect(metaRaw, nextUrl.toString(), ZP_ALLOWED_HOSTS)
+            : null;
+          if (metaUrl && metaUrl.toString() !== nextUrl.toString()) {
+            nextUrl = metaUrl;
+            continue;
+          }
+        } else {
+          lastPageTag = `kc_${classifyKeycloak200Html(body200)}`;
         }
         break;
       }
@@ -476,7 +527,13 @@ export async function authenticateZwiftPower(
     if (hasAuthenticatedZpCookie(zpJar, serializedZp)) {
       return { cookies: serializedZp, status: 'ok_uid_no_cf' };
     }
-    return { cookies: null, status: `err_leg3_unauth_h${hopsRun}_s${lastStatus}` };
+    const finalSid = extractPhpbbSid(zpJar);
+    const sidState = !leg1Sid ? 'none' : !finalSid ? 'lost' : finalSid === leg1Sid ? 'same' : 'changed';
+    const rawUnauth = `err_leg3_unauth_h${hopsRun}_s${lastStatus}_${hopTrace.join('__')}_sid_${sidState}_p_${lastPageTag}`;
+    return {
+      cookies: null,
+      status: rawUnauth.replace(/[^a-z0-9_]/gi, '_').slice(0, 180),
+    };
   } catch (err) {
     return {
       cookies: null,
