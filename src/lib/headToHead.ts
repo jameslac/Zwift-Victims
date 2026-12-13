@@ -2,6 +2,8 @@ import type { MergedRace } from './rideHistory';
 
 export type HeadToHeadOutcome = 'win' | 'loss' | 'tie';
 
+export const DEFAULT_DNF_MIN_COMPLETION_RATIO = 0.25;
+
 export interface HeadToHeadRace {
   eventId: string;
   date: number | undefined;
@@ -15,6 +17,9 @@ export interface HeadToHeadRace {
   profileUsedTruePlace: boolean;
   friendUsedTruePlace: boolean;
   usedTimeFallback?: boolean;
+  profileDnf?: boolean;
+  friendDnf?: boolean;
+  dnfCompletionRatio?: number;
 }
 
 export interface HeadToHeadSummary {
@@ -36,11 +41,18 @@ interface ResolvedPlacement {
   usedTruePlace: boolean;
 }
 
-export function isDqOrDnf(race: MergedRace): boolean {
-  if (race.zr?.place?.didNotFinish) return true;
+export function isDisqualified(race: MergedRace): boolean {
   if (race.zr?.place?.disqualified) return true;
   if (typeof race.zp?.penalty === 'string' && race.zp.penalty.trim() !== '') return true;
   return false;
+}
+
+export function isDidNotFinish(race: MergedRace): boolean {
+  return Boolean(race.zr?.place?.didNotFinish);
+}
+
+export function isDqOrDnf(race: MergedRace): boolean {
+  return isDidNotFinish(race) || isDisqualified(race);
 }
 
 function positiveNum(value: unknown): number | undefined {
@@ -153,6 +165,72 @@ function formatCompactRaceTime(sec: number, showTenths = false): string {
   return showTenths ? `${base}.${tenths}` : base;
 }
 
+export function computeDnfCompletionRatio(
+  dnfRace: MergedRace,
+  finisherRace: MergedRace,
+): number | undefined {
+  const dnfDistanceKm = positiveNum(dnfRace.zr?.race?.distance);
+  const eventDistanceKm =
+    positiveNum(dnfRace.zr?.event?.distance) ?? positiveNum(finisherRace.zr?.event?.distance);
+  const finisherDistanceKm =
+    positiveNum(finisherRace.zr?.race?.distance) ?? positiveNum(finisherRace.zp?.distance);
+
+  let targetDistanceKm: number | undefined;
+  if (eventDistanceKm != null && finisherDistanceKm != null) {
+    targetDistanceKm =
+      finisherDistanceKm < eventDistanceKm * 0.9 ? finisherDistanceKm : eventDistanceKm;
+  } else {
+    targetDistanceKm = eventDistanceKm ?? finisherDistanceKm;
+  }
+
+  if (dnfDistanceKm != null && targetDistanceKm != null && targetDistanceKm > 0) {
+    return Math.min(1, dnfDistanceKm / targetDistanceKm);
+  }
+
+  const dnfTimeSec = positiveNum(dnfRace.zr?.race?.time);
+  const finisherTimeSec =
+    extractRaceTimeSec(finisherRace) ?? positiveNum(finisherRace.zp?.time_gun);
+  if (dnfTimeSec != null && finisherTimeSec != null && finisherTimeSec > 0) {
+    return Math.min(1, dnfTimeSec / finisherTimeSec);
+  }
+
+  return undefined;
+}
+
+function formatDnfStatus(completionRatio: number): string {
+  const pct = Math.min(99, Math.max(1, Math.round(completionRatio * 100)));
+  return `DNF (${pct}%)`;
+}
+
+interface ResolvedFinisherResult {
+  place?: number;
+  status: string;
+  usedTruePlace: boolean;
+  usedTimeFallback: boolean;
+}
+
+function resolveFinisherResult(race: MergedRace): ResolvedFinisherResult | null {
+  const placement = resolveSinglePlacement(race);
+  if (placement.place != null) {
+    return {
+      place: placement.place,
+      status: placement.status,
+      usedTruePlace: placement.usedTruePlace,
+      usedTimeFallback: false,
+    };
+  }
+  const timeSec = extractRaceTimeSec(race) ?? positiveNum(race.zp?.time_gun);
+  if (timeSec != null) {
+    return {
+      place: undefined,
+      status: formatCompactRaceTime(timeSec, false),
+      usedTruePlace: false,
+      usedTimeFallback: true,
+    };
+  }
+  return null;
+}
+
 function compareRaceTimes(profileRace: MergedRace, friendRace: MergedRace): HeadToHeadOutcome | null {
   const profileTime = extractRaceTimeSec(profileRace);
   const friendTime = extractRaceTimeSec(friendRace);
@@ -180,6 +258,7 @@ function determineOutcome(
 
 export interface HeadToHeadOptions {
   includeTeamEvents?: boolean;
+  dnfMinCompletionRatio?: number;
 }
 
 const TEAM_TITLE_RE =
@@ -244,11 +323,23 @@ export function computeHeadToHead(
   options: HeadToHeadOptions = {},
 ): HeadToHeadSummary {
   const { includeTeamEvents = false } = options;
+  const minRatio =
+    typeof options.dnfMinCompletionRatio === 'number' &&
+    Number.isFinite(options.dnfMinCompletionRatio) &&
+    options.dnfMinCompletionRatio > 0 &&
+    options.dnfMinCompletionRatio <= 1
+      ? options.dnfMinCompletionRatio
+      : DEFAULT_DNF_MIN_COMPLETION_RATIO;
+
   const friendByEventId = new Map<string, MergedRace>();
   for (const race of friendRaces) {
     if (!race.eventId) continue;
     const existing = friendByEventId.get(race.eventId);
-    if (!existing || (existing.truePlace == null && race.truePlace != null)) {
+    if (
+      !existing ||
+      (isDidNotFinish(existing) && !isDidNotFinish(race)) ||
+      (existing.truePlace == null && race.truePlace != null && !isDidNotFinish(race))
+    ) {
       friendByEventId.set(race.eventId, race);
     }
   }
@@ -267,18 +358,75 @@ export function computeHeadToHead(
       continue;
     }
     if (!isSameCategory(profileRace, friendRace)) continue;
-    if (isDqOrDnf(profileRace) || isDqOrDnf(friendRace)) continue;
+    if (isDisqualified(profileRace) || isDisqualified(friendRace)) continue;
 
-    const { profile: profilePlacement, friend: friendPlacement } = resolvePairPlacements(
-      profileRace,
-      friendRace,
-    );
+    const profileDnf = isDidNotFinish(profileRace);
+    const friendDnf = isDidNotFinish(friendRace);
+    if (profileDnf && friendDnf) continue;
+
     const title =
       profileRace.title && profileRace.title !== 'Untitled race'
         ? profileRace.title
         : friendRace.title || 'Untitled race';
     const category = profileRace.zp?.category ?? profileRace.zr?.event?.subgroupId;
     const date = profileRace.date ?? friendRace.date;
+
+    if (friendDnf) {
+      const finisher = resolveFinisherResult(profileRace);
+      if (!finisher) continue;
+      const ratio = computeDnfCompletionRatio(friendRace, profileRace);
+      if (ratio == null || ratio < minRatio) continue;
+
+      matched.push({
+        eventId,
+        date,
+        title,
+        profilePlace: finisher.place,
+        friendPlace: undefined,
+        profileStatus: finisher.status,
+        friendStatus: formatDnfStatus(ratio),
+        outcome: 'win',
+        category,
+        profileUsedTruePlace: finisher.usedTruePlace,
+        friendUsedTruePlace: false,
+        usedTimeFallback: finisher.usedTimeFallback,
+        profileDnf: false,
+        friendDnf: true,
+        dnfCompletionRatio: ratio,
+      });
+      continue;
+    }
+
+    if (profileDnf) {
+      const finisher = resolveFinisherResult(friendRace);
+      if (!finisher) continue;
+      const ratio = computeDnfCompletionRatio(profileRace, friendRace);
+      if (ratio == null || ratio < minRatio) continue;
+
+      matched.push({
+        eventId,
+        date,
+        title,
+        profilePlace: undefined,
+        friendPlace: finisher.place,
+        profileStatus: formatDnfStatus(ratio),
+        friendStatus: finisher.status,
+        outcome: 'loss',
+        category,
+        profileUsedTruePlace: false,
+        friendUsedTruePlace: finisher.usedTruePlace,
+        usedTimeFallback: finisher.usedTimeFallback,
+        profileDnf: true,
+        friendDnf: false,
+        dnfCompletionRatio: ratio,
+      });
+      continue;
+    }
+
+    const { profile: profilePlacement, friend: friendPlacement } = resolvePairPlacements(
+      profileRace,
+      friendRace,
+    );
 
     if (profilePlacement.place != null && friendPlacement.place != null) {
       const outcome = determineOutcome(
