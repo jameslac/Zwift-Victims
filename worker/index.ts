@@ -19,6 +19,7 @@ import {
   extractZwiftRacingUpcomingEvents,
 } from './seroval';
 import {
+  ZP_BROWSER_USER_AGENT,
   ZWIFTPOWER_BASE,
   ZWIFT_API_BASE,
   ZWIFT_AUTH_URL,
@@ -36,6 +37,7 @@ import {
   fetchZwiftRacingHtml,
   getZwiftPowerCookies,
   hasCloudFrontCookies,
+  hasCloudFrontIpCondition,
   isCloudFrontAuthErrorXml,
   isCloudFrontPolicyExpired,
   isForbiddenCrossOrigin,
@@ -217,16 +219,24 @@ async function handleToken(request: Request, url: URL): Promise<Response> {
   });
 
   if (upstream.ok && grantType === 'password' && username && password) {
-    const zpCookies = await authenticateZwiftPower(username, password).catch(() => null);
-    if (zpCookies) {
-      const encoded = encodeZpSessionCookie(zpCookies);
+    const sso = await authenticateZwiftPower(username, password);
+    let ssoStatus = sso.status;
+    if (sso.cookies) {
+      const encoded = encodeZpSessionCookie(sso.cookies);
       if (encoded) {
         headers.append(
           'Set-Cookie',
           buildZpSessionSetCookie(encoded, url.protocol === 'https:'),
         );
+      } else {
+        ssoStatus = 'err_encode_failed';
       }
     }
+    headers.set('X-ZP-SSO-Status', ssoStatus);
+    console.log('[zp-sso]', {
+      status: ssoStatus,
+      setCookie: Boolean(sso.cookies && ssoStatus !== 'err_encode_failed'),
+    });
   }
 
   return new Response(text, {
@@ -308,7 +318,12 @@ async function handleZwiftPower(request: Request, path: string, url: URL): Promi
 
   if (userCookies) {
     upstream = await fetch(`${ZWIFTPOWER_BASE}${path}`, {
-      headers: { Accept: 'application/json', Cookie: userCookies },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': ZP_BROWSER_USER_AGENT,
+        Referer: `${ZWIFTPOWER_BASE}/`,
+        Cookie: userCookies,
+      },
     });
     if (upstream.status === 403) {
       preReadBody = await upstream.text().catch(() => '');
@@ -318,7 +333,12 @@ async function handleZwiftPower(request: Request, path: string, url: URL): Promi
         refreshedEncoded = encodeZpSessionCookie(refreshed);
         preReadBody = null;
         upstream = await fetch(`${ZWIFTPOWER_BASE}${path}`, {
-          headers: { Accept: 'application/json', Cookie: refreshed },
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': ZP_BROWSER_USER_AGENT,
+            Referer: `${ZWIFTPOWER_BASE}/`,
+            Cookie: refreshed,
+          },
         });
       }
     }
@@ -334,11 +354,27 @@ async function handleZwiftPower(request: Request, path: string, url: URL): Promi
   const contentType = upstream.headers.get('Content-Type') ?? 'application/json';
   if (upstream.status === 403 || upstream.status === 404 || contentType.includes('xml')) {
     const bodyText = preReadBody ?? (await upstream.text().catch(() => ''));
-    const isAuthFailure =
-      isCloudFrontAuthErrorXml(bodyText) ||
-      (upstream.status === 403 &&
-        (!hasCloudFrontCookies(activeCookies) || isCloudFrontPolicyExpired(activeCookies)));
+    const xmlAuth = isCloudFrontAuthErrorXml(bodyText);
+    const missingCf = upstream.status === 403 && !hasCloudFrontCookies(activeCookies);
+    const expiredPolicy = upstream.status === 403 && isCloudFrontPolicyExpired(activeCookies);
+    const isAuthFailure = xmlAuth || missingCf || expiredPolicy;
+    const ipBoundSuffix = hasCloudFrontIpCondition(activeCookies) ? '_ip_bound' : '';
+
     if (isAuthFailure) {
+      const baseReason = !userCookies
+        ? 'missing_session'
+        : xmlAuth
+          ? 'session_expired_xml'
+          : expiredPolicy
+            ? 'session_expired_policy'
+            : 'session_expired_no_cf';
+      const reason = `${baseReason}${ipBoundSuffix}`;
+      console.warn('[zp-proxy]', {
+        upstreamStatus: upstream.status,
+        reason,
+        hasUserCookies: Boolean(userCookies),
+        refreshed: Boolean(refreshedEncoded),
+      });
       return jsonResponse(
         {
           error: 'zwiftpower_auth_required',
@@ -348,9 +384,22 @@ async function handleZwiftPower(request: Request, path: string, url: URL): Promi
             : 'ZwiftPower requires sign-in — sign out and sign back in to restore full multi-year ZwiftPower history.',
         },
         503,
+        { 'X-ZP-Proxy-Reason': reason },
       );
     }
-    return jsonResponse({ error: 'zwiftpower_not_found' }, 404);
+
+    const notFoundReason = `${upstream.status === 403 ? 'not_found_403' : 'not_found_404'}${ipBoundSuffix}`;
+    console.warn('[zp-proxy]', {
+      upstreamStatus: upstream.status,
+      reason: notFoundReason,
+      hasUserCookies: Boolean(userCookies),
+      refreshed: Boolean(refreshedEncoded),
+    });
+    return jsonResponse(
+      { error: 'zwiftpower_not_found' },
+      404,
+      { 'X-ZP-Proxy-Reason': notFoundReason },
+    );
   }
 
   const headers = new Headers({

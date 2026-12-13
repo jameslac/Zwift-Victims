@@ -22,14 +22,27 @@ export const ZWIFTPOWER_COOKIE_SEED_URL =
 export const ZWIFTRACING_BASE = 'https://zwiftracing.app';
 export const MAX_FIT_BYTES = 12 * 1024 * 1024;
 export const ZP_SESSION_COOKIE_NAME = 'zv_zp_session';
+export const ZP_BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
+const ZP_BROWSER_HEADERS: Record<string, string> = {
+  'User-Agent': ZP_BROWSER_USER_AGENT,
+  'Accept-Language': 'en-US,en;q=0.9',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+};
+const ZP_ALLOWED_HOSTS = ['zwiftpower.com', 'www.zwiftpower.com', 'secure.zwift.com'];
 const ALLOWED_ZP_COOKIE_RE =
   /^(CloudFront-(Key-Pair-Id|Policy|Signature)|phpbb3_[a-z0-9_]+|zp_session)$/i;
 const CF_AUTH_ERROR_XML_RE =
   /<Code>\s*(MissingKey|InvalidKey|InvalidPolicy|MalformedPolicy|PolicyNotValid|PolicyExpired|InvalidSignature)\s*<\/Code>/i;
-const MAX_ZP_COOKIE_BYTES = 3200;
+const MAX_ZP_COOKIE_BYTES = 2900;
 
 let cachedZpCookies: string | null = null;
+
+export interface ZwiftPowerSsoResult {
+  cookies: string | null;
+  status: string;
+}
 
 export function parseCookieHeader(header: string | null): Map<string, string> {
   const jar = new Map<string, string>();
@@ -99,30 +112,49 @@ export function isCloudFrontAuthErrorXml(xmlBody: string): boolean {
   return CF_AUTH_ERROR_XML_RE.test(xmlBody);
 }
 
-export function isCloudFrontPolicyExpired(
+interface CloudFrontPolicyStatement {
+  Condition?: {
+    DateLessThan?: { 'AWS:EpochTime'?: unknown };
+    IpAddress?: Record<string, unknown>;
+  };
+}
+
+function parseCloudFrontPolicy(
   cookieHeader: string | null | undefined,
-  nowSec = Math.floor(Date.now() / 1000),
-): boolean {
-  if (!cookieHeader) return false;
+): { Statement?: CloudFrontPolicyStatement[] } | null {
+  if (!cookieHeader) return null;
   const rawPolicy = parseCookieHeader(cookieHeader).get('CloudFront-Policy');
-  if (!rawPolicy) return false;
+  if (!rawPolicy) return null;
   try {
     const standard = rawPolicy.replace(/-/g, '+').replace(/_/g, '=').replace(/~/g, '/');
     const padLength = (4 - (standard.length % 4)) % 4;
     const jsonText = atob(standard + '='.repeat(padLength));
-    const parsed = JSON.parse(jsonText) as {
-      Statement?: Array<{
-        Condition?: { DateLessThan?: { 'AWS:EpochTime'?: unknown } };
-      }>;
-    } | null;
-    if (!parsed || !Array.isArray(parsed.Statement)) return false;
-    return parsed.Statement.some((stmt) => {
-      const epoch = Number(stmt?.Condition?.DateLessThan?.['AWS:EpochTime']);
-      return Number.isFinite(epoch) && epoch <= nowSec;
-    });
+    const parsed = JSON.parse(jsonText) as { Statement?: CloudFrontPolicyStatement[] } | null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isCloudFrontPolicyExpired(
+  cookieHeader: string | null | undefined,
+  nowSec = Math.floor(Date.now() / 1000),
+): boolean {
+  const parsed = parseCloudFrontPolicy(cookieHeader);
+  if (!parsed || !Array.isArray(parsed.Statement)) return false;
+  return parsed.Statement.some((stmt) => {
+    const epoch = Number(stmt?.Condition?.DateLessThan?.['AWS:EpochTime']);
+    return Number.isFinite(epoch) && epoch <= nowSec;
+  });
+}
+
+export function hasCloudFrontIpCondition(cookieHeader: string | null | undefined): boolean {
+  const parsed = parseCloudFrontPolicy(cookieHeader);
+  if (!parsed || !Array.isArray(parsed.Statement)) return false;
+  return parsed.Statement.some((stmt) => {
+    const ipCond = stmt?.Condition?.IpAddress;
+    return Boolean(ipCond && typeof ipCond === 'object' && Object.keys(ipCond).length > 0);
+  });
 }
 
 export function encodeZpSessionCookie(cookieHeader: string): string | null {
@@ -148,7 +180,7 @@ export function encodeZpSessionCookie(cookieHeader: string): string | null {
 export function decodeZpSessionCookie(request: Request): string | null {
   const outer = parseCookieHeader(request.headers.get('Cookie'));
   const raw = outer.get(ZP_SESSION_COOKIE_NAME);
-  if (!raw || raw.length > 4400) return null;
+  if (!raw || raw.length > 4000) return null;
   try {
     const base64 = raw.replace(/-/g, '+').replace(/_/g, '/');
     const padLength = (4 - (base64.length % 4)) % 4;
@@ -180,20 +212,52 @@ export function buildClearZpSessionSetCookie(isHttps: boolean): string {
   return `${ZP_SESSION_COOKIE_NAME}=; Path=/api/zwiftpower; HttpOnly; SameSite=Strict; Max-Age=0${isHttps ? '; Secure' : ''}`;
 }
 
-function resolveHttpsHost(
+function resolveSsoRedirect(
   location: string | null,
   baseUrl: string,
   allowedHosts: string[],
 ): URL | null {
   if (!location) return null;
   try {
-    const resolved = new URL(location, baseUrl);
-    if (resolved.protocol !== 'https:') return null;
+    const decoded = location.replace(/&amp;/g, '&').trim();
+    const resolved = new URL(decoded, baseUrl);
     const host = resolved.hostname.toLowerCase();
-    return allowedHosts.includes(host) ? resolved : null;
+    if (!allowedHosts.includes(host)) return null;
+    if (resolved.protocol === 'http:' && (host === 'zwiftpower.com' || host === 'www.zwiftpower.com')) {
+      resolved.protocol = 'https:';
+    }
+    return resolved.protocol === 'https:' ? resolved : null;
   } catch {
     return null;
   }
+}
+
+function extractMetaRefreshUrl(html: string): string | null {
+  for (const tagMatch of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = tagMatch[0];
+    if (!/\bhttp-equiv\s*=\s*(?:["']refresh["']|refresh(?:\s|>))/i.test(tag)) continue;
+    const contentMatch =
+      tag.match(/\bcontent\s*=\s*"([^"]*)"/i) ??
+      tag.match(/\bcontent\s*=\s*'([^']*)'/i);
+    if (!contentMatch?.[1]) continue;
+    const urlMatch = contentMatch[1].match(/;\s*url\s*=\s*(.+)$/i);
+    if (!urlMatch?.[1]) continue;
+    const rawUrl = urlMatch[1].trim().replace(/^['"]|['"]$/g, '').replace(/&amp;/g, '&');
+    if (rawUrl) return rawUrl;
+  }
+  return null;
+}
+
+function classifyKeycloak200Html(html: string): string {
+  if (/invalid username or password/i.test(html)) return 'invalid_creds';
+  if (/g-recaptcha|recaptcha-widget|data-sitekey|captcha-error|hcaptcha|turnstile|cf-challenge/i.test(html)) {
+    return 'captcha';
+  }
+  if (/\b(?:totp|otp)\b|authenticator|verify your email|verification code/i.test(html)) {
+    return 'mfa_or_verify';
+  }
+  if (/<form\b[^>]*\baction=/i.test(html)) return 'form_rerender';
+  return 'other';
 }
 
 function hasAuthenticatedZpCookie(jar: Map<string, string>, serialized: string): boolean {
@@ -211,28 +275,34 @@ function hasAuthenticatedZpCookie(jar: Map<string, string>, serialized: string):
 export async function authenticateZwiftPower(
   username: string,
   password: string,
-): Promise<string | null> {
-  if (!username.trim() || !password) return null;
+): Promise<ZwiftPowerSsoResult> {
+  if (!username.trim() || !password) return { cookies: null, status: 'err_empty_creds' };
   const zpJar = new Map<string, string>();
   const authJar = new Map<string, string>();
-  const deadline = AbortSignal.timeout(8000);
+  const deadline = AbortSignal.timeout(15000);
 
   try {
     // Leg 1: seed ZwiftPower phpBB session and follow OAuth redirect to secure.zwift.com
     const leg1Res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, {
       redirect: 'manual',
+      headers: ZP_BROWSER_HEADERS,
       signal: deadline,
     });
-    mergeSetCookies(zpJar, leg1Res.headers, ALLOWED_ZP_COOKIE_RE);
+    mergeSetCookies(zpJar, leg1Res.headers);
     const leg1Location = leg1Res.headers.get('Location');
     await leg1Res.body?.cancel();
-    if (leg1Res.status < 300 || leg1Res.status >= 400) return null;
+    if (leg1Res.status < 300 || leg1Res.status >= 400) {
+      return { cookies: null, status: `err_leg1_status_${leg1Res.status}` };
+    }
 
-    const leg2Url = resolveHttpsHost(leg1Location, ZWIFTPOWER_COOKIE_SEED_URL, ['secure.zwift.com']);
-    if (!leg2Url) return null;
+    const leg2Url = resolveSsoRedirect(leg1Location, ZWIFTPOWER_COOKIE_SEED_URL, ['secure.zwift.com']);
+    if (!leg2Url) return { cookies: null, status: 'err_leg1_bad_loc' };
 
     // Leg 2a: fetch Keycloak HTML login form
-    const leg2Headers: Record<string, string> = { Accept: 'text/html,application/xhtml+xml' };
+    const leg2Headers: Record<string, string> = {
+      ...ZP_BROWSER_HEADERS,
+      Referer: `${ZWIFTPOWER_BASE}/`,
+    };
     const authCookie2a = serializeCookieJar(authJar);
     if (authCookie2a) leg2Headers.Cookie = authCookie2a;
     const leg2Res = await fetch(leg2Url.toString(), {
@@ -246,19 +316,35 @@ export async function authenticateZwiftPower(
     let nextUrl: URL | null = null;
     if (leg2Res.status === 200) {
       const html = await leg2Res.text();
-      const rawAction = html.match(/<form\b[^>]*\baction=["']([^"']+)["']/i)?.[1];
-      const decodedAction = rawAction ? rawAction.replace(/&amp;/g, '&') : null;
-      const actionUrl = resolveHttpsHost(decodedAction, leg2Url.toString(), ['secure.zwift.com']);
-      if (!actionUrl) return null;
+      const rawAction = html.match(/<form\b[^>]*\baction=["']([^"']+)["']/i)?.[1] ?? null;
+      const actionUrl = resolveSsoRedirect(rawAction, leg2Url.toString(), ['secure.zwift.com']);
+      if (!actionUrl) return { cookies: null, status: 'err_leg2a_no_form' };
 
-      const formBody = new URLSearchParams({
-        username,
-        password,
-        rememberMe: 'on',
-      });
+      const formHtml = html.match(/<form\b[^>]*>[\s\S]*?<\/form>/i)?.[0] ?? '';
+      const formBody = new URLSearchParams();
+      for (const inputMatch of formHtml.matchAll(/<input\b[^>]*>/gi)) {
+        const tag = inputMatch[0];
+        if (!/\btype\s*=\s*(?:["']hidden["']|hidden(?:\s|>))/i.test(tag)) continue;
+        const name =
+          tag.match(/\bname\s*=\s*"([^"]*)"/i)?.[1] ??
+          tag.match(/\bname\s*=\s*'([^']*)'/i)?.[1];
+        const value =
+          tag.match(/\bvalue\s*=\s*"([^"]*)"/i)?.[1] ??
+          tag.match(/\bvalue\s*=\s*'([^']*)'/i)?.[1] ??
+          '';
+        if (name) {
+          formBody.set(name, value.replace(/&amp;/g, '&'));
+        }
+      }
+      formBody.set('username', username);
+      formBody.set('password', password);
+      formBody.set('rememberMe', 'on');
+
       const postHeaders: Record<string, string> = {
-        Accept: 'text/html,application/xhtml+xml',
+        ...ZP_BROWSER_HEADERS,
         'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: 'https://secure.zwift.com',
+        Referer: leg2Url.toString(),
       };
       const authCookie2b = serializeCookieJar(authJar);
       if (authCookie2b) postHeaders.Cookie = authCookie2b;
@@ -272,33 +358,40 @@ export async function authenticateZwiftPower(
       });
       mergeSetCookies(authJar, postRes.headers);
       const postLocation = postRes.headers.get('Location');
+      if (postRes.status < 300 || postRes.status >= 400) {
+        if (postRes.status === 200) {
+          const postBody = await postRes.text().catch(() => '');
+          return {
+            cookies: null,
+            status: `err_leg2b_status_200_${classifyKeycloak200Html(postBody)}`,
+          };
+        }
+        await postRes.body?.cancel();
+        return { cookies: null, status: `err_leg2b_status_${postRes.status}` };
+      }
       await postRes.body?.cancel();
-      if (postRes.status < 300 || postRes.status >= 400) return null;
 
-      nextUrl = resolveHttpsHost(postLocation, actionUrl.toString(), [
-        'zwiftpower.com',
-        'secure.zwift.com',
-      ]);
+      nextUrl = resolveSsoRedirect(postLocation, actionUrl.toString(), ZP_ALLOWED_HOSTS);
+      if (!nextUrl) return { cookies: null, status: 'err_leg2b_bad_loc' };
     } else if (leg2Res.status >= 300 && leg2Res.status < 400) {
       const leg2Location = leg2Res.headers.get('Location');
       await leg2Res.body?.cancel();
-      nextUrl = resolveHttpsHost(leg2Location, leg2Url.toString(), [
-        'zwiftpower.com',
-        'secure.zwift.com',
-      ]);
+      nextUrl = resolveSsoRedirect(leg2Location, leg2Url.toString(), ZP_ALLOWED_HOSTS);
+      if (!nextUrl) return { cookies: null, status: 'err_leg2a_bad_loc' };
     } else {
       await leg2Res.body?.cancel();
-      return null;
+      return { cookies: null, status: `err_leg2a_status_${leg2Res.status}` };
     }
 
-    if (!nextUrl) return null;
-
     // Leg 3: follow callback redirects back to zwiftpower.com (strictly isolated jars per host)
-    for (let hop = 0; hop < 6 && nextUrl; hop++) {
+    let lastStatus = 0;
+    let hopsRun = 0;
+    for (let hop = 0; hop < 10 && nextUrl; hop++) {
+      hopsRun = hop + 1;
       const host = nextUrl.hostname.toLowerCase();
-      const isZpHost = host === 'zwiftpower.com';
+      const isZpHost = host === 'zwiftpower.com' || host === 'www.zwiftpower.com';
       const jar = isZpHost ? zpJar : authJar;
-      const hopHeaders: Record<string, string> = { Accept: 'text/html,application/xhtml+xml' };
+      const hopHeaders: Record<string, string> = { ...ZP_BROWSER_HEADERS };
       const cookieHeader = serializeCookieJar(jar);
       if (cookieHeader) hopHeaders.Cookie = cookieHeader;
 
@@ -307,36 +400,91 @@ export async function authenticateZwiftPower(
         headers: hopHeaders,
         signal: deadline,
       });
-      mergeSetCookies(jar, hopRes.headers, isZpHost ? ALLOWED_ZP_COOKIE_RE : undefined);
+      mergeSetCookies(jar, hopRes.headers);
+      lastStatus = hopRes.status;
       const loc = hopRes.headers.get('Location');
-      await hopRes.body?.cancel();
 
       if (hopRes.status >= 300 && hopRes.status < 400) {
-        nextUrl = resolveHttpsHost(loc, nextUrl.toString(), ['zwiftpower.com', 'secure.zwift.com']);
+        await hopRes.body?.cancel();
+        nextUrl = resolveSsoRedirect(loc, nextUrl.toString(), ZP_ALLOWED_HOSTS);
         continue;
       }
+      if (isZpHost && hopRes.status === 200) {
+        const hopHtml = await hopRes.text().catch(() => '');
+        const metaRaw = extractMetaRefreshUrl(hopHtml);
+        const metaUrl = metaRaw
+          ? resolveSsoRedirect(metaRaw, nextUrl.toString(), ZP_ALLOWED_HOSTS)
+          : null;
+        if (metaUrl && metaUrl.toString() !== nextUrl.toString()) {
+          nextUrl = metaUrl;
+          continue;
+        }
+        break;
+      }
+      await hopRes.body?.cancel();
       break;
     }
 
     // Ensure CloudFront signed cookies are minted if the callback stopped before hitting index.php
     let serializedZp = serializeCookieJar(zpJar);
-    if (!hasCloudFrontCookies(serializedZp) && zpJar.size > 0) {
-      const ensureRes = await fetch(`${ZWIFTPOWER_BASE}/index.php`, {
-        redirect: 'manual',
-        headers: {
-          Accept: 'text/html,application/xhtml+xml',
-          Cookie: serializedZp,
-        },
-        signal: deadline,
-      });
-      mergeSetCookies(zpJar, ensureRes.headers, ALLOWED_ZP_COOKIE_RE);
-      await ensureRes.body?.cancel();
-      serializedZp = serializeCookieJar(zpJar);
+    if (!hasCloudFrontCookies(serializedZp) && hasAuthenticatedZpCookie(zpJar, serializedZp)) {
+      let ensureUrl: URL | null = new URL(`${ZWIFTPOWER_BASE}/index.php`);
+      for (let i = 0; i < 3 && ensureUrl; i++) {
+        const ensureRes = await fetch(ensureUrl.toString(), {
+          redirect: 'manual',
+          headers: {
+            ...ZP_BROWSER_HEADERS,
+            Cookie: serializedZp,
+          },
+          signal: deadline,
+        });
+        mergeSetCookies(zpJar, ensureRes.headers);
+        const ensureLoc = ensureRes.headers.get('Location');
+        await ensureRes.body?.cancel();
+        serializedZp = serializeCookieJar(zpJar);
+        if (ensureRes.status >= 300 && ensureRes.status < 400 && ensureLoc) {
+          ensureUrl = resolveSsoRedirect(ensureLoc, ensureUrl.toString(), [
+            'zwiftpower.com',
+            'www.zwiftpower.com',
+          ]);
+          continue;
+        }
+        break;
+      }
+
+      if (!hasCloudFrontCookies(serializedZp)) {
+        const eventsRes = await fetch(`${ZWIFTPOWER_BASE}/events.php`, {
+          redirect: 'manual',
+          headers: {
+            ...ZP_BROWSER_HEADERS,
+            Cookie: serializedZp,
+          },
+          signal: deadline,
+        });
+        mergeSetCookies(zpJar, eventsRes.headers);
+        await eventsRes.body?.cancel();
+        serializedZp = serializeCookieJar(zpJar);
+      }
     }
 
-    return hasAuthenticatedZpCookie(zpJar, serializedZp) ? serializedZp : null;
-  } catch {
-    return null;
+    if (hasCloudFrontCookies(serializedZp)) {
+      return {
+        cookies: serializedZp,
+        status: hasCloudFrontIpCondition(serializedZp) ? 'ok_cf_ip_bound' : 'ok_cf',
+      };
+    }
+    if (hasAuthenticatedZpCookie(zpJar, serializedZp)) {
+      return { cookies: serializedZp, status: 'ok_uid_no_cf' };
+    }
+    return { cookies: null, status: `err_leg3_unauth_h${hopsRun}_s${lastStatus}` };
+  } catch (err) {
+    return {
+      cookies: null,
+      status:
+        err instanceof Error && err.name === 'TimeoutError'
+          ? 'err_timeout'
+          : `err_exc_${err instanceof Error ? err.name : 'unknown'}`,
+    };
   }
 }
 
@@ -354,16 +502,26 @@ export async function refreshZwiftPowerUserCookies(userCookies: string): Promise
   try {
     const prev = serializeCookieJar(jar);
     const cfBefore = cfSignatureKey(jar);
-    const res = await fetch(`${ZWIFTPOWER_BASE}/index.php`, {
-      redirect: 'manual',
-      headers: {
-        Accept: 'text/html,application/xhtml+xml',
-        Cookie: prev,
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-    mergeSetCookies(jar, res.headers, ALLOWED_ZP_COOKIE_RE);
-    await res.body?.cancel();
+    const deadline = AbortSignal.timeout(6000);
+    let url: URL | null = new URL(`${ZWIFTPOWER_BASE}/index.php`);
+    for (let i = 0; i < 3 && url; i++) {
+      const res = await fetch(url.toString(), {
+        redirect: 'manual',
+        headers: {
+          ...ZP_BROWSER_HEADERS,
+          Cookie: serializeCookieJar(jar),
+        },
+        signal: deadline,
+      });
+      mergeSetCookies(jar, res.headers, ALLOWED_ZP_COOKIE_RE);
+      const loc = res.headers.get('Location');
+      await res.body?.cancel();
+      if (res.status >= 300 && res.status < 400 && loc) {
+        url = resolveSsoRedirect(loc, url.toString(), ['zwiftpower.com', 'www.zwiftpower.com']);
+        continue;
+      }
+      break;
+    }
     const next = serializeCookieJar(jar);
     const cfAfter = cfSignatureKey(jar);
     if (!next || next === prev) return null;
@@ -531,7 +689,10 @@ export async function fetchZwiftMeProfile(
 
 export async function getZwiftPowerCookies(forceRefresh = false): Promise<string | null> {
   if (cachedZpCookies && !forceRefresh) return cachedZpCookies;
-  const res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, { redirect: 'manual' });
+  const res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, {
+    redirect: 'manual',
+    headers: ZP_BROWSER_HEADERS,
+  });
   await res.body?.cancel();
   const pairs = res.headers
     .getSetCookie()
@@ -547,7 +708,11 @@ export async function fetchZwiftPowerWithCookies(
   forceRefresh = false,
 ): Promise<Response> {
   const cookies = await getZwiftPowerCookies(forceRefresh);
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': ZP_BROWSER_USER_AGENT,
+    Referer: `${ZWIFTPOWER_BASE}/`,
+  };
   if (cookies) headers.Cookie = cookies;
   return fetch(`${ZWIFTPOWER_BASE}${path}`, { headers });
 }
