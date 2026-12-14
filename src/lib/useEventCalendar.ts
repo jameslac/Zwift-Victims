@@ -153,7 +153,7 @@ async function loadCalendarData(
 
 const LOADING_STATE: AsyncState<CalendarPayload> = { status: 'loading' };
 
-export function useEventCalendar(days: EventWindowDays) {
+export function useEventCalendar(days: EventWindowDays = 7) {
   const { getAccessToken } = useAuth();
   const [reloadNonce, setReloadNonce] = useState(0);
   const requestKey = `${days}:${reloadNonce}`;

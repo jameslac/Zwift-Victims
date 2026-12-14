@@ -3,14 +3,17 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { AppHeader } from '../components/AppShell';
 import EventCalendarCard from '../components/EventCalendarCard';
+import EventDateCalendar from '../components/EventDateCalendar';
 import InfoTooltip from '../components/InfoTooltip';
 import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
 import {
   DEFAULT_CALENDAR_FILTERS,
   filterAndSortCalendarEvents,
+  formatLocalDayCompact,
   formatLocalDayHeading,
   getLocalDayKey,
+  summarizeEventsByLocalDay,
 } from '../lib/eventCalendar';
 import type {
   CalendarEvent,
@@ -19,7 +22,6 @@ import type {
   CalendarSortKey,
   CalendarTerrain,
   DistanceBucket,
-  EventWindowDays,
   TimeOfDayBucket,
 } from '../lib/eventCalendar';
 import { useEventCalendar } from '../lib/useEventCalendar';
@@ -29,13 +31,25 @@ const PAGE_STEP = 40;
 
 type EventTypeTab = 'all' | CalendarEventType;
 
+function CalendarIcon() {
+  return (
+    <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        d="M5.75 2a.75.75 0 01.75.75V4h7V2.75a.75.75 0 011.5 0V4h.25A2.75 2.75 0 0118 6.75v8.5A2.75 2.75 0 0115.25 18H4.75A2.75 2.75 0 012 15.25v-8.5A2.75 2.75 0 014.75 4H5V2.75A.75.75 0 015.75 2zm-1 5.5c-.69 0-1.25.56-1.25 1.25v6.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25v-6.5c0-.69-.56-1.25-1.25-1.25H4.75z"
+        clipRule="evenodd"
+      />
+    </svg>
+  );
+}
+
 export default function EventsCalendarPage() {
   const { loading: authLoading, profile, logout } = useAuth();
   const { units, setUnits } = useUnits(profile?.useMetric === false ? 'imperial' : 'metric');
   const { favorites } = useFavorites();
 
-  const [windowDays, setWindowDays] = useState<EventWindowDays>(3);
   const [filters, setFilters] = useState<CalendarFilters>(DEFAULT_CALENDAR_FILTERS);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -47,6 +61,15 @@ export default function EventsCalendarPage() {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!calendarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCalendarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [calendarOpen]);
+
   const {
     state: calendarState,
     events,
@@ -56,7 +79,7 @@ export default function EventsCalendarPage() {
     usedCoreFallback,
     lastUpdatedAt,
     refresh: refreshCalendar,
-  } = useEventCalendar(windowDays);
+  } = useEventCalendar(7);
 
   const {
     victimsByEventId,
@@ -66,20 +89,30 @@ export default function EventsCalendarPage() {
     refresh: refreshSignups,
   } = useVictimSignups(profile?.id ?? 0, favorites, liveRouteMap);
 
+  const todayKey = useMemo(() => getLocalDayKey(Math.floor(nowMs / 1000)), [nowMs]);
+
+  const dateScopedEvents = useMemo(
+    () =>
+      filters.selectedDate
+        ? events.filter((ev) => getLocalDayKey(ev.startSec) === filters.selectedDate)
+        : events,
+    [events, filters.selectedDate],
+  );
+
   const typeCounts = useMemo(() => {
     const counts: Record<EventTypeTab, number> = {
-      all: events.length,
+      all: dateScopedEvents.length,
       race: 0,
       tt: 0,
       ride: 0,
       workout: 0,
       run: 0,
     };
-    for (const ev of events) {
+    for (const ev of dateScopedEvents) {
       counts[ev.eventType] += 1;
     }
     return counts;
-  }, [events]);
+  }, [dateScopedEvents]);
 
   const availableWorlds = useMemo(() => {
     const worlds = new Set<string>();
@@ -90,13 +123,14 @@ export default function EventsCalendarPage() {
   }, [events]);
 
   const victimsGoingEventsCount = useMemo(
-    () => events.filter((ev) => (victimsByEventId.get(ev.eventId)?.length ?? 0) > 0).length,
-    [events, victimsByEventId],
+    () =>
+      dateScopedEvents.filter((ev) => (victimsByEventId.get(ev.eventId)?.length ?? 0) > 0).length,
+    [dateScopedEvents, victimsByEventId],
   );
 
   const mySignupsCount = useMemo(
-    () => events.filter((ev) => mySignedUpEventIds.has(ev.eventId)).length,
-    [events, mySignedUpEventIds],
+    () => dateScopedEvents.filter((ev) => mySignedUpEventIds.has(ev.eventId)).length,
+    [dateScopedEvents, mySignedUpEventIds],
   );
 
   const filteredEvents = useMemo(
@@ -107,6 +141,44 @@ export default function EventsCalendarPage() {
       }),
     [events, filters, victimsByEventId, mySignedUpEventIds],
   );
+
+  const matchingNonDateEvents = useMemo(
+    () =>
+      filters.selectedDate === null
+        ? filteredEvents
+        : filterAndSortCalendarEvents(
+            events,
+            { ...filters, selectedDate: null },
+            { victimsByEventId, mySignedUpEventIds },
+          ),
+    [events, filters, filteredEvents, victimsByEventId, mySignedUpEventIds],
+  );
+
+  const daySummaryData = useMemo(
+    () =>
+      summarizeEventsByLocalDay(events, matchingNonDateEvents, {
+        victimsByEventId,
+        mySignedUpEventIds,
+      }),
+    [events, matchingNonDateEvents, victimsByEventId, mySignedUpEventIds],
+  );
+
+  const { prevAvailableDay, nextAvailableDay } = useMemo(() => {
+    if (!filters.selectedDate) {
+      return { prevAvailableDay: null as string | null, nextAvailableDay: null as string | null };
+    }
+    let prev: string | null = null;
+    let next: string | null = null;
+    for (const dayKey of daySummaryData.availableDayKeys) {
+      if (dayKey < filters.selectedDate) {
+        prev = dayKey;
+      } else if (dayKey > filters.selectedDate) {
+        next = dayKey;
+        break;
+      }
+    }
+    return { prevAvailableDay: prev, nextAvailableDay: next };
+  }, [daySummaryData.availableDayKeys, filters.selectedDate]);
 
   const visibleEvents = useMemo(
     () => filteredEvents.slice(0, visibleLimit),
@@ -147,7 +219,6 @@ export default function EventsCalendarPage() {
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
-    if (windowDays !== 3) count += 1;
     if (filters.type !== 'all') count += 1;
     if (filters.victimsOnly) count += 1;
     if (filters.mySignupsOnly) count += 1;
@@ -160,9 +231,23 @@ export default function EventsCalendarPage() {
     if (filters.timeOfDay !== 'all') count += 1;
     if (filters.sortBy !== 'start') count += 1;
     return count;
-  }, [filters, windowDays]);
+  }, [filters]);
 
-  const hasActiveFilter = filters.query.trim() !== '' || activeFilterCount > 0;
+  const hasOtherFilters =
+    filters.query.trim() !== '' ||
+    filters.type !== 'all' ||
+    filters.victimsOnly ||
+    filters.mySignupsOnly ||
+    filters.womensOnly ||
+    filters.minSignups > 0 ||
+    filters.world !== 'all' ||
+    filters.terrain !== 'all' ||
+    filters.categoryPen !== 'all' ||
+    filters.distanceBucket !== 'all' ||
+    filters.timeOfDay !== 'all';
+
+  const hasActiveFilter =
+    filters.query.trim() !== '' || filters.selectedDate !== null || activeFilterCount > 0;
 
   function updateFilters(patch: Partial<CalendarFilters>) {
     setFilters((prev) => ({ ...prev, ...patch }));
@@ -171,13 +256,28 @@ export default function EventsCalendarPage() {
 
   function resetFilters() {
     setFilters(DEFAULT_CALENDAR_FILTERS);
-    setWindowDays(3);
     setVisibleLimit(PAGE_STEP);
   }
 
-  function handleWindowChange(days: EventWindowDays) {
-    setWindowDays(days);
-    setVisibleLimit(PAGE_STEP);
+  function handleSelectDate(dayKey: string | null) {
+    updateFilters({ selectedDate: dayKey });
+    setCalendarOpen(false);
+  }
+
+  function toggleCalendar() {
+    setCalendarOpen((prev) => {
+      const next = !prev;
+      if (next) setFiltersOpen(false);
+      return next;
+    });
+  }
+
+  function toggleFilters() {
+    setFiltersOpen((prev) => {
+      const next = !prev;
+      if (next) setCalendarOpen(false);
+      return next;
+    });
   }
 
   function handleRefreshAll() {
@@ -225,7 +325,7 @@ export default function EventsCalendarPage() {
             </h1>
             <InfoTooltip
               label="About Zwift Event Calendar"
-              text="Search and filter upcoming Zwift events. Tap Open in Companion on any event to jump straight into the Zwift Companion App and join."
+              text="Search and filter upcoming Zwift events across the 7-day schedule. Pick a date on the calendar to jump straight to any day, and tap Open in Companion on any event to join."
             />
             {calendarState.status === 'loaded' && (
               <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text tabular-nums">
@@ -267,7 +367,7 @@ export default function EventsCalendarPage() {
         )}
       </section>
 
-      {/* Search & Collapsible Filters */}
+      {/* Search & Collapsible Calendar / Filters */}
       <section className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
@@ -281,11 +381,102 @@ export default function EventsCalendarPage() {
             />
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {filters.selectedDate !== null ? (
+              <div
+                role="group"
+                aria-label="Selected event date"
+                className="inline-flex items-center rounded-xl border border-accent bg-accent/15 text-accent-text"
+              >
+                <button
+                  type="button"
+                  disabled={!prevAvailableDay}
+                  onClick={() =>
+                    prevAvailableDay && updateFilters({ selectedDate: prevAvailableDay })
+                  }
+                  aria-label="Previous day with events"
+                  className="px-2 py-2 text-xs font-bold hover:bg-accent/20 rounded-l-[11px] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                    <path
+                      fillRule="evenodd"
+                      d="M12.79 5.23a.75.75 0 01-.02 1.06L8.832 10l3.938 3.71a.75.75 0 11-1.04 1.08l-4.5-4.25a.75.75 0 010-1.08l4.5-4.25a.75.75 0 011.06.02z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  aria-expanded={calendarOpen}
+                  onClick={toggleCalendar}
+                  className="inline-flex items-center gap-1.5 px-2 py-2 text-xs font-bold hover:bg-accent/20 transition-colors"
+                >
+                  <CalendarIcon />
+                  <span>{formatLocalDayCompact(filters.selectedDate, nowMs)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ selectedDate: null })}
+                  aria-label="Clear selected date"
+                  className="px-1.5 py-2 text-xs font-bold hover:bg-accent/20 transition-colors"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                    <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!nextAvailableDay}
+                  onClick={() =>
+                    nextAvailableDay && updateFilters({ selectedDate: nextAvailableDay })
+                  }
+                  aria-label="Next day with events"
+                  className="px-2 py-2 text-xs font-bold hover:bg-accent/20 rounded-r-[11px] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                    <path
+                      fillRule="evenodd"
+                      d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-expanded={calendarOpen}
+                onClick={toggleCalendar}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                  calendarOpen
+                    ? 'border-accent bg-accent/15 text-accent-text'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-slate-600'
+                }`}
+              >
+                <CalendarIcon />
+                <span>All Dates</span>
+                <svg
+                  className={`w-3.5 h-3.5 transition-transform ${calendarOpen ? 'rotate-180' : ''}`}
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path
+                    fillRule="evenodd"
+                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              </button>
+            )}
+
             <button
               type="button"
               aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((prev) => !prev)}
+              onClick={toggleFilters}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
                 filtersOpen || activeFilterCount > 0
                   ? 'border-accent bg-accent/15 text-accent-text'
@@ -324,45 +515,26 @@ export default function EventsCalendarPage() {
           </div>
         </div>
 
+        {/* Collapsible Calendar Date Picker */}
+        {calendarOpen && (
+          <div className="border-t border-slate-800 pt-3.5">
+            <EventDateCalendar
+              selectedDate={filters.selectedDate}
+              onSelectDate={handleSelectDate}
+              daySummaries={daySummaryData.byDay}
+              availableDayKeys={daySummaryData.availableDayKeys}
+              todayKey={todayKey}
+              nowMs={nowMs}
+              hasOtherFilters={hasOtherFilters}
+              usedCoreFallback={usedCoreFallback}
+              loading={calendarState.status === 'loading'}
+            />
+          </div>
+        )}
+
         {/* Collapsible Filters Panel */}
         {filtersOpen && (
           <div className="space-y-3.5 border-t border-slate-800 pt-3.5">
-            {/* Day Window */}
-            <div className="space-y-1.5">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Date Window
-              </span>
-              <div
-                role="group"
-                aria-label="Event calendar window"
-                className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 text-xs"
-              >
-                {(
-                  [
-                    { days: 1 as const, label: '24h' },
-                    { days: 3 as const, label: '3 Days' },
-                    { days: 7 as const, label: '7 Days' },
-                  ] as const
-                ).map((opt) => {
-                  const active = windowDays === opt.days;
-                  return (
-                    <button
-                      key={opt.days}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => handleWindowChange(opt.days)}
-                      className={`rounded-lg px-3 py-1 font-bold transition-colors ${
-                        active
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
 
             {/* Event Type Tabs */}
             <div className="space-y-1.5">
@@ -596,9 +768,21 @@ export default function EventsCalendarPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-t border-slate-800/80 pt-2">
           <span>
-            Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
-            <strong className="text-slate-200">{events.length}</strong> events (
-            {windowDays === 1 ? '24h' : `${windowDays}d`})
+            {filters.selectedDate ? (
+              <>
+                Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
+                <strong className="text-slate-200">{dateScopedEvents.length}</strong> events on{' '}
+                <strong className="text-accent-text">
+                  {formatLocalDayCompact(filters.selectedDate, nowMs)}
+                </strong>
+              </>
+            ) : (
+              <>
+                Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
+                <strong className="text-slate-200">{events.length}</strong> upcoming events (
+                {usedCoreFallback ? 'fallback' : '7d'})
+              </>
+            )}
           </span>
           <span className="text-[11px] text-slate-500">
             {signupsLoading
@@ -631,20 +815,53 @@ export default function EventsCalendarPage() {
           </button>
         </section>
       ) : filteredEvents.length === 0 ? (
-        <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/60 p-8 text-center space-y-2">
+        <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/60 p-8 text-center space-y-3">
           <p className="text-sm font-bold text-slate-200">
             {events.length === 0
               ? 'No upcoming events found in this window.'
-              : 'No events match your active filters.'}
+              : filters.selectedDate !== null && dateScopedEvents.length === 0
+                ? `No events scheduled on ${formatLocalDayCompact(filters.selectedDate, nowMs)}.`
+                : filters.selectedDate !== null
+                  ? `No events on ${formatLocalDayCompact(filters.selectedDate, nowMs)} match your active filters.`
+                  : 'No events match your active filters.'}
           </p>
           {hasActiveFilter && events.length > 0 && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="text-xs font-bold text-accent-text hover:underline"
-            >
-              Clear filters to show all {events.length} events
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {filters.selectedDate !== null &&
+                dateScopedEvents.length > 0 &&
+                (activeFilterCount > 0 || filters.query.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilters((prev) => ({
+                        ...DEFAULT_CALENDAR_FILTERS,
+                        selectedDate: prev.selectedDate,
+                      }));
+                      setVisibleLimit(PAGE_STEP);
+                    }}
+                    className="text-xs font-bold text-accent-text hover:underline"
+                  >
+                    Clear filters on {formatLocalDayCompact(filters.selectedDate, nowMs)}
+                  </button>
+                )}
+              {filters.selectedDate !== null ? (
+                <button
+                  type="button"
+                  onClick={() => updateFilters({ selectedDate: null })}
+                  className="text-xs font-bold text-accent-text hover:underline"
+                >
+                  Show all upcoming dates ({events.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="text-xs font-bold text-accent-text hover:underline"
+                >
+                  Clear filters to show all {events.length} events
+                </button>
+              )}
+            </div>
           )}
         </section>
       ) : (

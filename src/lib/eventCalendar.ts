@@ -46,6 +46,7 @@ export interface CalendarEvent {
 
 export interface CalendarFilters {
   query: string;
+  selectedDate: string | null;
   type: 'all' | CalendarEventType;
   victimsOnly: boolean;
   mySignupsOnly: boolean;
@@ -61,6 +62,7 @@ export interface CalendarFilters {
 
 export const DEFAULT_CALENDAR_FILTERS: CalendarFilters = {
   query: '',
+  selectedDate: null,
   type: 'all',
   victimsOnly: false,
   mySignupsOnly: false,
@@ -73,6 +75,20 @@ export const DEFAULT_CALENDAR_FILTERS: CalendarFilters = {
   timeOfDay: 'all',
   sortBy: 'start',
 };
+
+export interface CalendarDaySummary {
+  dayKey: string;
+  totalCount: number;
+  matchingCount: number;
+  victimEventCount: number;
+  mySignupCount: number;
+}
+
+export interface CalendarGridCell {
+  dayKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+}
 
 export interface VictimInEvent {
   rider: FavoriteRider;
@@ -685,6 +701,9 @@ export function filterAndSortCalendarEvents(
   const q = filters.query.trim().toLowerCase();
 
   const filtered = events.filter((ev) => {
+    if (filters.selectedDate !== null && getLocalDayKey(ev.startSec) !== filters.selectedDate) {
+      return false;
+    }
     if (filters.type !== 'all' && ev.eventType !== filters.type) return false;
     const victims = context.victimsByEventId.get(ev.eventId);
     if (filters.victimsOnly && (!victims || victims.length === 0)) return false;
@@ -773,17 +792,82 @@ export function formatEventCountdown(startSec: number, nowMs = Date.now()): stri
   return remHours > 0 ? `In ${days}d ${remHours}h` : `In ${days}d`;
 }
 
-export function getLocalDayKey(startSec: number): string {
-  const d = new Date(startSec * 1000);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+export function toLocalDayKeyFromDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
+export function getLocalDayKey(startSec: number): string {
+  return toLocalDayKeyFromDate(new Date(startSec * 1000));
+}
+
+export function parseLocalDayKey(dayKey: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day);
+  if (year < 100) date.setFullYear(year);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+export function addDaysToLocalDayKey(dayKey: string, deltaDays: number): string | null {
+  const parsed = parseLocalDayKey(dayKey);
+  if (!parsed) return null;
+  const next = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + deltaDays);
+  return toLocalDayKeyFromDate(next);
+}
+
+export function formatLocalDayCompact(dayKey: string, nowMs = Date.now()): string {
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
+  const todayKey = toLocalDayKeyFromDate(new Date(nowMs));
+  if (dayKey === todayKey) {
+    const shortDate = target.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+    return `Today, ${shortDate}`;
+  }
+  return target.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatLocalDayFull(dayKey: string): string {
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
+  return target.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function formatMonthHeading(year: number, monthIndex: number): string {
+  return new Date(year, monthIndex, 1).toLocaleDateString(undefined, {
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 export function formatLocalDayHeading(dayKey: string, nowMs = Date.now()): string {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const target = new Date(y, (m || 1) - 1, d || 1);
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
   const formatted = target.toLocaleDateString(undefined, {
     weekday: 'short',
     month: 'short',
@@ -791,13 +875,85 @@ export function formatLocalDayHeading(dayKey: string, nowMs = Date.now()): strin
   });
 
   const today = new Date(nowMs);
-  const todayKey = getLocalDayKey(Math.floor(today.getTime() / 1000));
+  const todayKey = toLocalDayKeyFromDate(today);
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const tomorrowKey = getLocalDayKey(Math.floor(tomorrow.getTime() / 1000));
+  const tomorrowKey = toLocalDayKeyFromDate(tomorrow);
 
   if (dayKey === todayKey) return `Today — ${formatted}`;
   if (dayKey === tomorrowKey) return `Tomorrow — ${formatted}`;
   return formatted;
+}
+
+export function buildMonthCalendarGrid(year: number, monthIndex: number): CalendarGridCell[] {
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const startWeekday = firstOfMonth.getDay();
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+
+  const cells: CalendarGridCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(year, monthIndex, 1 - startWeekday + i);
+    cells.push({
+      dayKey: toLocalDayKeyFromDate(cellDate),
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth: cellDate.getFullYear() === year && cellDate.getMonth() === monthIndex,
+    });
+  }
+  return cells;
+}
+
+export function summarizeEventsByLocalDay(
+  allEvents: CalendarEvent[],
+  matchingNonDateEvents: CalendarEvent[],
+  context: {
+    victimsByEventId: Map<string, VictimInEvent[]>;
+    mySignedUpEventIds: Set<string>;
+  },
+): {
+  byDay: Map<string, CalendarDaySummary>;
+  availableDayKeys: string[];
+  minDayKey: string | null;
+  maxDayKey: string | null;
+} {
+  const byDay = new Map<string, CalendarDaySummary>();
+
+  for (const ev of allEvents) {
+    const dayKey = getLocalDayKey(ev.startSec);
+    let summary = byDay.get(dayKey);
+    if (!summary) {
+      summary = {
+        dayKey,
+        totalCount: 0,
+        matchingCount: 0,
+        victimEventCount: 0,
+        mySignupCount: 0,
+      };
+      byDay.set(dayKey, summary);
+    }
+    summary.totalCount += 1;
+    if ((context.victimsByEventId.get(ev.eventId)?.length ?? 0) > 0) {
+      summary.victimEventCount += 1;
+    }
+    if (context.mySignedUpEventIds.has(ev.eventId)) {
+      summary.mySignupCount += 1;
+    }
+  }
+
+  for (const ev of matchingNonDateEvents) {
+    const dayKey = getLocalDayKey(ev.startSec);
+    const summary = byDay.get(dayKey);
+    if (summary) {
+      summary.matchingCount += 1;
+    }
+  }
+
+  const availableDayKeys = Array.from(byDay.keys()).sort();
+  return {
+    byDay,
+    availableDayKeys,
+    minDayKey: availableDayKeys[0] ?? null,
+    maxDayKey: availableDayKeys[availableDayKeys.length - 1] ?? null,
+  };
 }
 
 export function formatDurationSecondsCompact(sec: number | undefined): string | undefined {
