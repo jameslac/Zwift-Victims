@@ -518,6 +518,68 @@ export async function fetchUpcomingPublicEvents(
   return Array.isArray(data?.events) ? data.events : [];
 }
 
+/** Zwift Core `/api/event-feed` refuses limits above 50 (returns HTTP 400 for 100/200). */
+export const EVENT_FEED_MAX_LIMIT = 50;
+
+export interface ZwiftEventFeedPage {
+  events: ZwiftPublicEvent[];
+  cursor?: string;
+}
+
+export async function fetchEventFeedPage(
+  accessToken: string,
+  options: {
+    from: number;
+    to: number;
+    limit?: number;
+    cursor?: string;
+    signal?: AbortSignal;
+  },
+): Promise<ZwiftEventFeedPage> {
+  const from = Math.max(0, Math.floor(options.from));
+  const to = Math.max(from, Math.floor(options.to));
+  const limit = Math.min(EVENT_FEED_MAX_LIMIT, Math.max(1, Math.floor(options.limit ?? EVENT_FEED_MAX_LIMIT)));
+  const params = new URLSearchParams({
+    from: String(from),
+    to: String(to),
+    limit: String(limit),
+  });
+  if (options.cursor && options.cursor.trim()) {
+    params.set('cursor', options.cursor);
+  }
+  const res = await fetch(`/api/zwift/api/event-feed?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: options.signal,
+  });
+  if (res.status === 401) throw new AuthError('Session expired.');
+  if (!res.ok) throw new Error(`Failed to load Zwift event feed (${res.status}).`);
+
+  const payload = (await res.json()) as {
+    data?: Array<{ event?: ZwiftPublicEvent } | ZwiftPublicEvent>;
+    cursor?: unknown;
+  } | null;
+
+  const rawItems = Array.isArray(payload?.data) ? payload.data : [];
+  const events: ZwiftPublicEvent[] = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate =
+      'event' in item && item.event && typeof item.event === 'object'
+        ? (item.event as ZwiftPublicEvent)
+        : (item as ZwiftPublicEvent);
+    if (candidate && typeof candidate === 'object' && typeof candidate.id === 'number') {
+      events.push(candidate);
+    }
+  }
+
+  const cursor =
+    typeof payload?.cursor === 'string' && payload.cursor.trim()
+      ? payload.cursor
+      : undefined;
+
+  return { events, cursor };
+}
+
 export async function fetchRaceResults(
   accessToken: string,
   eventSubgroupId: number,

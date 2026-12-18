@@ -9,13 +9,17 @@ import { useFavorites } from '../lib/FavoritesContext';
 import { useUnits } from '../lib/UnitsContext';
 import {
   DEFAULT_CALENDAR_FILTERS,
+  MAX_CALENDAR_LOOKAHEAD_DAYS,
+  addDaysToLocalDayKey,
+  countDaysInRange,
   filterAndSortCalendarEvents,
-  formatLocalDayCompact,
+  formatDateRangeCompact,
   formatLocalDayHeading,
   getLocalDayKey,
   summarizeEventsByLocalDay,
 } from '../lib/eventCalendar';
 import type {
+  CalendarDateRange,
   CalendarEvent,
   CalendarEventType,
   CalendarFilters,
@@ -73,6 +77,12 @@ export default function EventsCalendarPage() {
   const {
     state: calendarState,
     events,
+    baseMaxStartSec,
+    fetchedExtendedDayKeys,
+    coveredExtendedRanges,
+    extendedState,
+    loadExtendedRange,
+    cancelExtendedLoad,
     liveRouteMap,
     zpError,
     zrError,
@@ -90,13 +100,23 @@ export default function EventsCalendarPage() {
   } = useVictimSignups(profile?.id ?? 0, favorites, liveRouteMap);
 
   const todayKey = useMemo(() => getLocalDayKey(Math.floor(nowMs / 1000)), [nowMs]);
+  const maxSelectableDayKey = useMemo(
+    () => addDaysToLocalDayKey(todayKey, MAX_CALENDAR_LOOKAHEAD_DAYS) ?? todayKey,
+    [todayKey],
+  );
+
+  const selectedRange = filters.selectedDateRange;
+  const isSingleDaySelected = selectedRange !== null && selectedRange.start === selectedRange.end;
 
   const dateScopedEvents = useMemo(
     () =>
-      filters.selectedDate
-        ? events.filter((ev) => getLocalDayKey(ev.startSec) === filters.selectedDate)
+      selectedRange
+        ? events.filter((ev) => {
+            const dk = getLocalDayKey(ev.startSec);
+            return dk >= selectedRange.start && dk <= selectedRange.end;
+          })
         : events,
-    [events, filters.selectedDate],
+    [events, selectedRange],
   );
 
   const typeCounts = useMemo(() => {
@@ -144,14 +164,14 @@ export default function EventsCalendarPage() {
 
   const matchingNonDateEvents = useMemo(
     () =>
-      filters.selectedDate === null
+      selectedRange === null
         ? filteredEvents
         : filterAndSortCalendarEvents(
             events,
-            { ...filters, selectedDate: null },
+            { ...filters, selectedDateRange: null },
             { victimsByEventId, mySignedUpEventIds },
           ),
-    [events, filters, filteredEvents, victimsByEventId, mySignedUpEventIds],
+    [events, filters, selectedRange, filteredEvents, victimsByEventId, mySignedUpEventIds],
   );
 
   const daySummaryData = useMemo(
@@ -163,22 +183,22 @@ export default function EventsCalendarPage() {
     [events, matchingNonDateEvents, victimsByEventId, mySignedUpEventIds],
   );
 
-  const { prevAvailableDay, nextAvailableDay } = useMemo(() => {
-    if (!filters.selectedDate) {
-      return { prevAvailableDay: null as string | null, nextAvailableDay: null as string | null };
+  const { prevSelectableDay, nextSelectableDay } = useMemo(() => {
+    if (!selectedRange || selectedRange.start !== selectedRange.end) {
+      return { prevSelectableDay: null as string | null, nextSelectableDay: null as string | null };
     }
-    let prev: string | null = null;
-    let next: string | null = null;
-    for (const dayKey of daySummaryData.availableDayKeys) {
-      if (dayKey < filters.selectedDate) {
-        prev = dayKey;
-      } else if (dayKey > filters.selectedDate) {
-        next = dayKey;
-        break;
-      }
-    }
-    return { prevAvailableDay: prev, nextAvailableDay: next };
-  }, [daySummaryData.availableDayKeys, filters.selectedDate]);
+    const prev = addDaysToLocalDayKey(selectedRange.start, -1);
+    const next = addDaysToLocalDayKey(selectedRange.start, 1);
+    return {
+      prevSelectableDay: prev && prev >= todayKey ? prev : null,
+      nextSelectableDay: next && next <= maxSelectableDayKey ? next : null,
+    };
+  }, [selectedRange, todayKey, maxSelectableDayKey]);
+
+  const baseMaxDayKey = useMemo(
+    () => (baseMaxStartSec !== null ? getLocalDayKey(baseMaxStartSec) : null),
+    [baseMaxStartSec],
+  );
 
   const visibleEvents = useMemo(
     () => filteredEvents.slice(0, visibleLimit),
@@ -247,7 +267,7 @@ export default function EventsCalendarPage() {
     filters.timeOfDay !== 'all';
 
   const hasActiveFilter =
-    filters.query.trim() !== '' || filters.selectedDate !== null || activeFilterCount > 0;
+    filters.query.trim() !== '' || selectedRange !== null || activeFilterCount > 0;
 
   function updateFilters(patch: Partial<CalendarFilters>) {
     setFilters((prev) => ({ ...prev, ...patch }));
@@ -255,13 +275,23 @@ export default function EventsCalendarPage() {
   }
 
   function resetFilters() {
+    cancelExtendedLoad();
     setFilters(DEFAULT_CALENDAR_FILTERS);
     setVisibleLimit(PAGE_STEP);
   }
 
-  function handleSelectDate(dayKey: string | null) {
-    updateFilters({ selectedDate: dayKey });
+  function handleSaveDateRange(range: CalendarDateRange | null) {
+    updateFilters({ selectedDateRange: range });
     setCalendarOpen(false);
+    if (range) {
+      void loadExtendedRange(range);
+    } else {
+      cancelExtendedLoad();
+    }
+  }
+
+  function handleStepSingleDay(targetDayKey: string) {
+    handleSaveDateRange({ start: targetDayKey, end: targetDayKey });
   }
 
   function toggleCalendar() {
@@ -325,7 +355,7 @@ export default function EventsCalendarPage() {
             </h1>
             <InfoTooltip
               label="About Zwift Event Calendar"
-              text="Search and filter upcoming Zwift events across the 7-day schedule. Pick a date on the calendar to jump straight to any day, and tap Open in Companion on any event to join."
+              text="Preloads 7 days of Zwift events up front. Pick any single date or date range (click two dates or drag on desktop) and click Save to jump straight there — dates past 7 days load on demand from Zwift. Tap Open in Companion on any event to join."
             />
             {calendarState.status === 'loaded' && (
               <span className="rounded-full bg-accent/15 border border-accent/40 px-2.5 py-0.5 text-xs font-bold text-accent-text tabular-nums">
@@ -382,7 +412,7 @@ export default function EventsCalendarPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {filters.selectedDate !== null ? (
+            {selectedRange !== null && isSingleDaySelected ? (
               <div
                 role="group"
                 aria-label="Selected event date"
@@ -390,11 +420,9 @@ export default function EventsCalendarPage() {
               >
                 <button
                   type="button"
-                  disabled={!prevAvailableDay}
-                  onClick={() =>
-                    prevAvailableDay && updateFilters({ selectedDate: prevAvailableDay })
-                  }
-                  aria-label="Previous day with events"
+                  disabled={!prevSelectableDay}
+                  onClick={() => prevSelectableDay && handleStepSingleDay(prevSelectableDay)}
+                  aria-label="Previous day"
                   className="px-2 py-2 text-xs font-bold hover:bg-accent/20 rounded-l-[11px] disabled:opacity-35 disabled:pointer-events-none transition-colors"
                 >
                   <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -413,12 +441,12 @@ export default function EventsCalendarPage() {
                   className="inline-flex items-center gap-1.5 px-2 py-2 text-xs font-bold hover:bg-accent/20 transition-colors"
                 >
                   <CalendarIcon />
-                  <span>{formatLocalDayCompact(filters.selectedDate, nowMs)}</span>
+                  <span>{formatDateRangeCompact(selectedRange, nowMs)}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => updateFilters({ selectedDate: null })}
+                  onClick={() => handleSaveDateRange(null)}
                   aria-label="Clear selected date"
                   className="px-1.5 py-2 text-xs font-bold hover:bg-accent/20 transition-colors"
                 >
@@ -429,11 +457,9 @@ export default function EventsCalendarPage() {
 
                 <button
                   type="button"
-                  disabled={!nextAvailableDay}
-                  onClick={() =>
-                    nextAvailableDay && updateFilters({ selectedDate: nextAvailableDay })
-                  }
-                  aria-label="Next day with events"
+                  disabled={!nextSelectableDay}
+                  onClick={() => nextSelectableDay && handleStepSingleDay(nextSelectableDay)}
+                  aria-label="Next day"
                   className="px-2 py-2 text-xs font-bold hover:bg-accent/20 rounded-r-[11px] disabled:opacity-35 disabled:pointer-events-none transition-colors"
                 >
                   <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -442,6 +468,35 @@ export default function EventsCalendarPage() {
                       d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
                       clipRule="evenodd"
                     />
+                  </svg>
+                </button>
+              </div>
+            ) : selectedRange !== null ? (
+              <div
+                role="group"
+                aria-label="Selected event date range"
+                className="inline-flex items-center rounded-xl border border-accent bg-accent/15 text-accent-text"
+              >
+                <button
+                  type="button"
+                  aria-expanded={calendarOpen}
+                  onClick={toggleCalendar}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold hover:bg-accent/20 rounded-l-[11px] transition-colors"
+                >
+                  <CalendarIcon />
+                  <span>
+                    {formatDateRangeCompact(selectedRange, nowMs)} ({countDaysInRange(selectedRange)}d)
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveDateRange(null)}
+                  aria-label="Clear selected date range"
+                  className="px-2 py-2 text-xs font-bold hover:bg-accent/20 rounded-r-[11px] transition-colors"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                    <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
                   </svg>
                 </button>
               </div>
@@ -519,11 +574,15 @@ export default function EventsCalendarPage() {
         {calendarOpen && (
           <div className="border-t border-slate-800 pt-3.5">
             <EventDateCalendar
-              selectedDate={filters.selectedDate}
-              onSelectDate={handleSelectDate}
+              selectedDateRange={selectedRange}
+              onSaveDateRange={handleSaveDateRange}
+              onCancel={() => setCalendarOpen(false)}
               daySummaries={daySummaryData.byDay}
-              availableDayKeys={daySummaryData.availableDayKeys}
+              fetchedExtendedDayKeys={fetchedExtendedDayKeys}
+              baseMaxStartSec={baseMaxStartSec}
+              coveredExtendedRanges={coveredExtendedRanges}
               todayKey={todayKey}
+              maxSelectableDayKey={maxSelectableDayKey}
               nowMs={nowMs}
               hasOtherFilters={hasOtherFilters}
               usedCoreFallback={usedCoreFallback}
@@ -768,19 +827,21 @@ export default function EventsCalendarPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-t border-slate-800/80 pt-2">
           <span>
-            {filters.selectedDate ? (
+            {selectedRange ? (
               <>
                 Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
-                <strong className="text-slate-200">{dateScopedEvents.length}</strong> events on{' '}
+                <strong className="text-slate-200">{dateScopedEvents.length}</strong> events{' '}
+                {isSingleDaySelected ? 'on ' : 'for '}
                 <strong className="text-accent-text">
-                  {formatLocalDayCompact(filters.selectedDate, nowMs)}
+                  {formatDateRangeCompact(selectedRange, nowMs)}
                 </strong>
               </>
             ) : (
               <>
                 Showing <strong className="text-slate-200">{filteredEvents.length}</strong> of{' '}
                 <strong className="text-slate-200">{events.length}</strong> upcoming events (
-                {usedCoreFallback ? 'fallback' : '7d'})
+                {usedCoreFallback ? 'fallback' : '7d+'}
+                )
               </>
             )}
           </span>
@@ -795,6 +856,78 @@ export default function EventsCalendarPage() {
           </span>
         </div>
       </section>
+
+      {/* Extended Date Range Fetch Status */}
+      {extendedState.status === 'loading' && (
+        <section
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-3 text-xs text-slate-100"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="h-3.5 w-3.5 rounded-full border-2 border-accent border-t-transparent animate-spin shrink-0"
+              aria-hidden="true"
+            />
+            <span>
+              Fetching Zwift events for{' '}
+              <strong className="text-accent-text">
+                {formatDateRangeCompact(extendedState.range, nowMs)}
+              </strong>
+              …{' '}
+              <span className="text-slate-300 tabular-nums">
+                (page {extendedState.pagesFetched}, {extendedState.eventsFetched} events)
+              </span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={cancelExtendedLoad}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-slate-500 hover:text-white transition-colors shrink-0"
+          >
+            Cancel
+          </button>
+        </section>
+      )}
+
+      {extendedState.status === 'error' && (
+        <section
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-slate-900 px-4 py-3 text-xs text-red-300"
+        >
+          <span>
+            Failed to load extended events for{' '}
+            <strong>{formatDateRangeCompact(extendedState.range, nowMs)}</strong>:{' '}
+            {extendedState.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadExtendedRange(extendedState.range)}
+            className="rounded-lg bg-accent px-3 py-1 text-xs font-bold text-accent-foreground shrink-0"
+          >
+            Retry
+          </button>
+        </section>
+      )}
+
+      {extendedState.status === 'truncated' && (
+        <section
+          role="status"
+          className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+        >
+          Loaded {extendedState.eventsFetched.toLocaleString()} events through{' '}
+          <strong>
+            {new Date(extendedState.loadedThroughSec * 1000).toLocaleString(undefined, {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })}
+          </strong>{' '}
+          (request page limit reached). Pick a narrower date range to view later events.
+        </section>
+      )}
 
       {/* Results List */}
       {calendarState.status === 'loading' ? (
@@ -814,20 +947,41 @@ export default function EventsCalendarPage() {
             Try Again
           </button>
         </section>
+      ) : filteredEvents.length === 0 && extendedState.status === 'loading' ? (
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 p-8 text-center space-y-2">
+          <p className="text-sm font-semibold text-slate-200">
+            Loading Zwift events for{' '}
+            {formatDateRangeCompact(extendedState.range, nowMs)}…
+          </p>
+          <p className="text-xs text-slate-400 tabular-nums">
+            Page {extendedState.pagesFetched} · {extendedState.eventsFetched} events fetched so far
+          </p>
+        </section>
       ) : filteredEvents.length === 0 ? (
         <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/60 p-8 text-center space-y-3">
           <p className="text-sm font-bold text-slate-200">
             {events.length === 0
               ? 'No upcoming events found in this window.'
-              : filters.selectedDate !== null && dateScopedEvents.length === 0
-                ? `No events scheduled on ${formatLocalDayCompact(filters.selectedDate, nowMs)}.`
-                : filters.selectedDate !== null
-                  ? `No events on ${formatLocalDayCompact(filters.selectedDate, nowMs)} match your active filters.`
+              : selectedRange !== null && dateScopedEvents.length === 0
+                ? isSingleDaySelected
+                  ? `No events scheduled on ${formatDateRangeCompact(selectedRange, nowMs)}.`
+                  : `No events scheduled for ${formatDateRangeCompact(selectedRange, nowMs)}.`
+                : selectedRange !== null
+                  ? `No events ${isSingleDaySelected ? 'on' : 'for'} ${formatDateRangeCompact(selectedRange, nowMs)} match your active filters.`
                   : 'No events match your active filters.'}
           </p>
+          {selectedRange !== null &&
+            dateScopedEvents.length === 0 &&
+            baseMaxDayKey !== null &&
+            selectedRange.end > baseMaxDayKey && (
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                Most weekly Zwift community rides are posted 5–7 days in advance, while major series
+                appear further ahead.
+              </p>
+            )}
           {hasActiveFilter && events.length > 0 && (
             <div className="flex flex-wrap items-center justify-center gap-3">
-              {filters.selectedDate !== null &&
+              {selectedRange !== null &&
                 dateScopedEvents.length > 0 &&
                 (activeFilterCount > 0 || filters.query.trim() !== '') && (
                   <button
@@ -835,19 +989,20 @@ export default function EventsCalendarPage() {
                     onClick={() => {
                       setFilters((prev) => ({
                         ...DEFAULT_CALENDAR_FILTERS,
-                        selectedDate: prev.selectedDate,
+                        selectedDateRange: prev.selectedDateRange,
                       }));
                       setVisibleLimit(PAGE_STEP);
                     }}
                     className="text-xs font-bold text-accent-text hover:underline"
                   >
-                    Clear filters on {formatLocalDayCompact(filters.selectedDate, nowMs)}
+                    Clear filters {isSingleDaySelected ? 'on' : 'for'}{' '}
+                    {formatDateRangeCompact(selectedRange, nowMs)}
                   </button>
                 )}
-              {filters.selectedDate !== null ? (
+              {selectedRange !== null ? (
                 <button
                   type="button"
-                  onClick={() => updateFilters({ selectedDate: null })}
+                  onClick={() => handleSaveDateRange(null)}
                   className="text-xs font-bold text-accent-text hover:underline"
                 >
                   Show all upcoming dates ({events.length})

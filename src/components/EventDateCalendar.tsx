@@ -1,21 +1,35 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
+  MAX_EXTENDED_RANGE_DAYS,
   buildMonthCalendarGrid,
+  countDaysInRange,
+  formatDateRangeVerbose,
   formatLocalDayCompact,
   formatLocalDayFull,
   formatMonthHeading,
+  normalizeDateRange,
   parseLocalDayKey,
+  planExtendedFetch,
 } from '../lib/eventCalendar';
-import type { CalendarDaySummary, CalendarGridCell } from '../lib/eventCalendar';
+import type {
+  CalendarDateRange,
+  CalendarDaySummary,
+  CalendarGridCell,
+} from '../lib/eventCalendar';
 
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 interface EventDateCalendarProps {
-  selectedDate: string | null;
-  onSelectDate: (dayKey: string | null) => void;
+  selectedDateRange: CalendarDateRange | null;
+  onSaveDateRange: (range: CalendarDateRange | null) => void;
+  onCancel: () => void;
   daySummaries: Map<string, CalendarDaySummary>;
-  availableDayKeys: string[];
+  fetchedExtendedDayKeys: ReadonlySet<string>;
+  baseMaxStartSec: number | null;
+  coveredExtendedRanges: ReadonlyArray<{ fromMs: number; toMs: number }>;
   todayKey: string;
+  maxSelectableDayKey: string;
   nowMs: number;
   hasOtherFilters: boolean;
   usedCoreFallback: boolean;
@@ -23,49 +37,80 @@ interface EventDateCalendarProps {
 }
 
 export default function EventDateCalendar({
-  selectedDate,
-  onSelectDate,
+  selectedDateRange,
+  onSaveDateRange,
+  onCancel,
   daySummaries,
-  availableDayKeys,
+  fetchedExtendedDayKeys,
+  baseMaxStartSec,
+  coveredExtendedRanges,
   todayKey,
+  maxSelectableDayKey,
   nowMs,
   hasOtherFilters,
   usedCoreFallback,
   loading,
 }: EventDateCalendarProps) {
-  const anchorKey = selectedDate ?? todayKey;
-
-  const [monthOverride, setMonthOverride] = useState<{
-    anchor: string;
-    year: number;
-    monthIndex: number;
-  } | null>(null);
-
-  const viewMonth = useMemo(() => {
-    if (monthOverride && monthOverride.anchor === anchorKey) {
-      return { year: monthOverride.year, monthIndex: monthOverride.monthIndex };
-    }
-    const anchorDate = parseLocalDayKey(anchorKey) ?? new Date(nowMs);
+  const [viewMonth, setViewMonth] = useState(() => {
+    const anchor = selectedDateRange?.start ?? todayKey;
+    const anchorDate = parseLocalDayKey(anchor) ?? new Date(nowMs);
     return { year: anchorDate.getFullYear(), monthIndex: anchorDate.getMonth() };
-  }, [anchorKey, monthOverride, nowMs]);
+  });
+
+  const [draftRange, setDraftRange] = useState<CalendarDateRange | null>(selectedDateRange);
+  const [awaitingRangeEnd, setAwaitingRangeEnd] = useState(false);
+  const [hoverDayKey, setHoverDayKey] = useState<string | null>(null);
+  const [dragAnchorKey, setDragAnchorKey] = useState<string | null>(null);
+
+  const dragActiveRef = useRef(false);
+  const dragMovedRef = useRef(false);
+  const dragAnchorRef = useRef<string | null>(null);
+  const hoverDayRef = useRef<string | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  useEffect(() => {
+    const handlePointerUp = () => {
+      if (!dragActiveRef.current) return;
+      dragActiveRef.current = false;
+      const anchor = dragAnchorRef.current;
+      const target = hoverDayRef.current ?? anchor;
+      const moved = dragMovedRef.current;
+      dragAnchorRef.current = null;
+      dragMovedRef.current = false;
+      setDragAnchorKey(null);
+
+      if (moved && anchor && target && anchor !== target) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 0);
+        setDraftRange(normalizeDateRange(anchor, target));
+        setAwaitingRangeEnd(false);
+        setHoverDayKey(null);
+        hoverDayRef.current = null;
+      }
+    };
+
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, []);
 
   const { minMonthNum, maxMonthNum } = useMemo(() => {
     const todayDate = parseLocalDayKey(todayKey) ?? new Date(nowMs);
-    const todayNum = todayDate.getFullYear() * 12 + todayDate.getMonth();
-    const firstDate = availableDayKeys.length > 0 ? parseLocalDayKey(availableDayKeys[0]) : null;
-    const lastDate =
-      availableDayKeys.length > 0
-        ? parseLocalDayKey(availableDayKeys[availableDayKeys.length - 1])
-        : null;
-
-    const minNum = firstDate
-      ? Math.min(todayNum, firstDate.getFullYear() * 12 + firstDate.getMonth())
-      : todayNum;
-    const maxNum = lastDate
-      ? Math.max(todayNum, lastDate.getFullYear() * 12 + lastDate.getMonth())
-      : todayNum;
+    let minNum = todayDate.getFullYear() * 12 + todayDate.getMonth();
+    for (const dayKey of daySummaries.keys()) {
+      const parsed = parseLocalDayKey(dayKey);
+      if (!parsed) continue;
+      minNum = Math.min(minNum, parsed.getFullYear() * 12 + parsed.getMonth());
+    }
+    const maxDate = parseLocalDayKey(maxSelectableDayKey) ?? todayDate;
+    const maxNum = Math.max(minNum, maxDate.getFullYear() * 12 + maxDate.getMonth());
     return { minMonthNum: minNum, maxMonthNum: maxNum };
-  }, [availableDayKeys, todayKey, nowMs]);
+  }, [daySummaries, todayKey, maxSelectableDayKey, nowMs]);
 
   const currentMonthNum = viewMonth.year * 12 + viewMonth.monthIndex;
   const canPrevMonth = currentMonthNum > minMonthNum;
@@ -91,17 +136,97 @@ export default function EventDateCalendar({
     return { anyVictims: victims, anyMySignups: signups };
   }, [daySummaries]);
 
-  const maxDayKey = availableDayKeys[availableDayKeys.length - 1] ?? null;
-  const todaySelectable = (daySummaries.get(todayKey)?.totalCount ?? 0) > 0;
+  const previewRange = useMemo<CalendarDateRange | null>(() => {
+    if (dragAnchorKey && hoverDayKey) {
+      return normalizeDateRange(dragAnchorKey, hoverDayKey);
+    }
+    if (awaitingRangeEnd && draftRange && hoverDayKey) {
+      return normalizeDateRange(draftRange.start, hoverDayKey);
+    }
+    return draftRange;
+  }, [dragAnchorKey, hoverDayKey, awaitingRangeEnd, draftRange]);
+
+  const draftFetchPlan = useMemo(() => {
+    if (!draftRange) return null;
+    return planExtendedFetch(draftRange, baseMaxStartSec, coveredExtendedRanges);
+  }, [draftRange, baseMaxStartSec, coveredExtendedRanges]);
+
+  const draftNeedsFetch = Boolean(draftFetchPlan?.needed);
+  const draftDayCount = draftRange ? countDaysInRange(draftRange) : 0;
+  const rangeTooLong = draftNeedsFetch && draftDayCount > MAX_EXTENDED_RANGE_DAYS;
+
+  const baseMaxDayKey = useMemo(() => {
+    if (baseMaxStartSec === null) return null;
+    const d = new Date(baseMaxStartSec * 1000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }, [baseMaxStartSec]);
 
   function stepMonth(delta: -1 | 1) {
     const next = new Date(viewMonth.year, viewMonth.monthIndex + delta, 1);
-    setMonthOverride({
-      anchor: anchorKey,
-      year: next.getFullYear(),
-      monthIndex: next.getMonth(),
-    });
+    setViewMonth({ year: next.getFullYear(), monthIndex: next.getMonth() });
   }
+
+  function handleSelectToday() {
+    const todayDate = parseLocalDayKey(todayKey) ?? new Date(nowMs);
+    setViewMonth({ year: todayDate.getFullYear(), monthIndex: todayDate.getMonth() });
+    setDraftRange({ start: todayKey, end: todayKey });
+    setAwaitingRangeEnd(false);
+    setHoverDayKey(null);
+    hoverDayRef.current = null;
+  }
+
+  function handleCellPointerDown(dayKey: string, isSelectable: boolean, e: ReactPointerEvent) {
+    if (!isSelectable || e.pointerType === 'touch' || e.button !== 0) return;
+    dragActiveRef.current = true;
+    dragMovedRef.current = false;
+    dragAnchorRef.current = dayKey;
+    hoverDayRef.current = dayKey;
+    setDragAnchorKey(dayKey);
+    setHoverDayKey(dayKey);
+  }
+
+  function handleCellPointerEnter(dayKey: string, isSelectable: boolean) {
+    if (!isSelectable) return;
+    if (dragActiveRef.current && dragAnchorRef.current) {
+      if (dayKey !== dragAnchorRef.current) dragMovedRef.current = true;
+      hoverDayRef.current = dayKey;
+      setHoverDayKey(dayKey);
+    } else if (awaitingRangeEnd && draftRange) {
+      hoverDayRef.current = dayKey;
+      setHoverDayKey(dayKey);
+    }
+  }
+
+  function handleCellClick(dayKey: string, isSelectable: boolean) {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (!isSelectable) return;
+
+    if (awaitingRangeEnd && draftRange) {
+      setDraftRange(normalizeDateRange(draftRange.start, dayKey));
+      setAwaitingRangeEnd(false);
+      setHoverDayKey(null);
+      hoverDayRef.current = null;
+    } else {
+      setDraftRange({ start: dayKey, end: dayKey });
+      setAwaitingRangeEnd(true);
+      setHoverDayKey(null);
+      hoverDayRef.current = null;
+    }
+  }
+
+  const hintText = rangeTooLong
+    ? `Select up to ${MAX_EXTENDED_RANGE_DAYS} days at a time when loading past the 7-day schedule.`
+    : draftNeedsFetch
+      ? 'Past loaded schedule — will fetch events from Zwift when saved.'
+      : awaitingRangeEnd && draftRange
+        ? 'Click another date for a range, or Save for a single day.'
+        : 'Click two dates or drag across days to select a range.';
 
   return (
     <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 sm:p-4 space-y-3">
@@ -148,10 +273,10 @@ export default function EventDateCalendar({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            aria-pressed={selectedDate === null}
-            onClick={() => onSelectDate(null)}
+            aria-pressed={draftRange === null}
+            onClick={() => onSaveDateRange(null)}
             className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
-              selectedDate === null
+              draftRange === null
                 ? 'bg-accent border-accent text-accent-foreground'
                 : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
@@ -161,11 +286,10 @@ export default function EventDateCalendar({
 
           <button
             type="button"
-            disabled={!todaySelectable}
-            aria-pressed={selectedDate === todayKey}
-            onClick={() => onSelectDate(todayKey)}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors disabled:opacity-40 disabled:pointer-events-none ${
-              selectedDate === todayKey
+            aria-pressed={draftRange !== null && draftRange.start === todayKey && draftRange.end === todayKey}
+            onClick={handleSelectToday}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+              draftRange !== null && draftRange.start === todayKey && draftRange.end === todayKey
                 ? 'bg-accent border-accent text-accent-foreground'
                 : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
@@ -179,7 +303,13 @@ export default function EventDateCalendar({
       <div
         role="grid"
         aria-label={`Events calendar for ${formatMonthHeading(viewMonth.year, viewMonth.monthIndex)}`}
-        className="space-y-1"
+        className="space-y-1 select-none"
+        onPointerLeave={() => {
+          if (!dragActiveRef.current && awaitingRangeEnd) {
+            setHoverDayKey(null);
+            hoverDayRef.current = null;
+          }
+        }}
       >
         <div role="row" className="grid grid-cols-7 gap-1">
           {WEEKDAY_LABELS.map((label) => (
@@ -198,9 +328,20 @@ export default function EventDateCalendar({
             {week.map((cell) => {
               const summary = daySummaries.get(cell.dayKey);
               const totalCount = summary?.totalCount ?? 0;
-              const isSelectable = totalCount > 0;
-              const isSelected = selectedDate === cell.dayKey;
+              const isExtendedChecked = fetchedExtendedDayKeys.has(cell.dayKey);
+              const isSelectable =
+                (cell.dayKey >= todayKey && cell.dayKey <= maxSelectableDayKey) || totalCount > 0;
+              const isLoaded = totalCount > 0 || isExtendedChecked;
+
+              const isStart = previewRange !== null && cell.dayKey === previewRange.start;
+              const isEnd = previewRange !== null && cell.dayKey === previewRange.end;
+              const isEndpoint = isStart || isEnd;
+              const isInRange =
+                previewRange !== null &&
+                cell.dayKey >= previewRange.start &&
+                cell.dayKey <= previewRange.end;
               const isToday = cell.dayKey === todayKey;
+
               const displayCount = summary
                 ? hasOtherFilters
                   ? summary.matchingCount
@@ -211,7 +352,16 @@ export default function EventDateCalendar({
 
               const fullLabel = formatLocalDayFull(cell.dayKey);
               const ariaParts = [isToday ? `${fullLabel} (Today)` : fullLabel];
-              if (isSelectable && summary) {
+              if (isStart && isEnd) {
+                ariaParts.push('selected date');
+              } else if (isStart) {
+                ariaParts.push('start of selected range');
+              } else if (isEnd) {
+                ariaParts.push('end of selected range');
+              } else if (isInRange) {
+                ariaParts.push('in selected range');
+              }
+              if (totalCount > 0 && summary) {
                 ariaParts.push(
                   hasOtherFilters
                     ? `${summary.matchingCount} matching of ${summary.totalCount} events`
@@ -219,8 +369,12 @@ export default function EventDateCalendar({
                 );
                 if (hasVictims) ariaParts.push(`${summary.victimEventCount} with victims`);
                 if (hasMySignups) ariaParts.push(`${summary.mySignupCount} signed up`);
+              } else if (isExtendedChecked) {
+                ariaParts.push('0 scheduled events');
+              } else if (isSelectable) {
+                ariaParts.push('not loaded yet, select and save to load from Zwift');
               } else {
-                ariaParts.push('No scheduled events');
+                ariaParts.push('unavailable');
               }
 
               return (
@@ -228,47 +382,61 @@ export default function EventDateCalendar({
                   <button
                     type="button"
                     disabled={!isSelectable}
-                    aria-pressed={isSelected}
+                    aria-pressed={isInRange}
                     aria-current={isToday ? 'date' : undefined}
                     aria-label={ariaParts.join(', ')}
-                    onClick={() => onSelectDate(cell.dayKey)}
+                    onPointerDown={(e) => handleCellPointerDown(cell.dayKey, isSelectable, e)}
+                    onPointerEnter={() => handleCellPointerEnter(cell.dayKey, isSelectable)}
+                    onClick={() => handleCellClick(cell.dayKey, isSelectable)}
                     className={`relative flex w-full min-h-[3.25rem] sm:min-h-[3.5rem] flex-col items-center justify-between rounded-lg border px-1 py-1.5 transition-colors ${
-                      isSelected
+                      isEndpoint
                         ? 'bg-accent border-accent text-accent-foreground shadow-sm'
-                        : isSelectable
-                          ? isToday
-                            ? 'bg-slate-900 border-accent/60 text-slate-100 hover:border-accent hover:bg-slate-800/80'
+                        : isInRange
+                          ? 'bg-accent/20 border-accent/50 text-accent-text hover:bg-accent/30'
+                          : isSelectable
+                            ? isLoaded
+                              ? isToday
+                                ? 'bg-slate-900 border-accent/60 text-slate-100 hover:border-accent hover:bg-slate-800/80'
+                                : cell.inCurrentMonth
+                                  ? 'bg-slate-900/90 border-slate-800 text-slate-100 hover:border-accent/60 hover:bg-slate-800/80'
+                                  : 'bg-slate-900/50 border-slate-800/70 text-slate-300 hover:border-accent/50 hover:bg-slate-800/70'
+                              : cell.inCurrentMonth
+                                ? 'bg-slate-950/60 border-dashed border-slate-700/80 text-slate-300 hover:border-accent/60 hover:bg-slate-900/80'
+                                : 'bg-slate-950/40 border-dashed border-slate-800 text-slate-400 hover:border-accent/50 hover:bg-slate-900/60'
                             : cell.inCurrentMonth
-                              ? 'bg-slate-900/90 border-slate-800 text-slate-100 hover:border-accent/60 hover:bg-slate-800/80'
-                              : 'bg-slate-900/50 border-slate-800/70 text-slate-300 hover:border-accent/50 hover:bg-slate-800/70'
-                          : cell.inCurrentMonth
-                            ? 'bg-slate-950/40 border-transparent text-slate-600 cursor-not-allowed'
-                            : 'bg-slate-950/20 border-transparent text-slate-700/70 cursor-not-allowed'
+                              ? 'bg-slate-950/40 border-transparent text-slate-600 cursor-not-allowed'
+                              : 'bg-slate-950/20 border-transparent text-slate-700/70 cursor-not-allowed'
                     }`}
                   >
                     <span
                       className={`text-xs sm:text-sm leading-none tabular-nums ${
-                        isSelected
+                        isEndpoint
                           ? 'font-extrabold'
-                          : isToday
-                            ? 'font-extrabold text-accent-text'
-                            : isSelectable
-                              ? 'font-bold'
-                              : 'font-medium'
+                          : isInRange
+                            ? 'font-extrabold'
+                            : isToday
+                              ? 'font-extrabold text-accent-text'
+                              : isSelectable
+                                ? isLoaded
+                                  ? 'font-bold'
+                                  : 'font-semibold'
+                                : 'font-medium'
                       }`}
                     >
                       {cell.dayNumber}
                     </span>
 
-                    {isSelectable ? (
+                    {totalCount > 0 ? (
                       <div className="flex flex-col items-center gap-0.5">
                         <span
                           className={`text-[10px] font-semibold leading-none tabular-nums ${
-                            isSelected
+                            isEndpoint
                               ? 'text-accent-foreground/85'
-                              : hasOtherFilters && displayCount === 0
-                                ? 'text-slate-500'
-                                : 'text-slate-400'
+                              : isInRange
+                                ? 'text-accent-text/90'
+                                : hasOtherFilters && displayCount === 0
+                                  ? 'text-slate-500'
+                                  : 'text-slate-400'
                           }`}
                         >
                           {displayCount}
@@ -284,6 +452,27 @@ export default function EventDateCalendar({
                           </span>
                         )}
                       </div>
+                    ) : isExtendedChecked ? (
+                      <span
+                        className={`text-[10px] font-semibold leading-none tabular-nums ${
+                          isEndpoint ? 'text-accent-foreground/80' : 'text-slate-500'
+                        }`}
+                      >
+                        0
+                      </span>
+                    ) : isSelectable ? (
+                      <span
+                        aria-hidden="true"
+                        className={`text-[10px] font-bold leading-none ${
+                          isEndpoint
+                            ? 'text-accent-foreground/80'
+                            : isInRange
+                              ? 'text-accent-text/80'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        ···
+                      </span>
                     ) : (
                       <span className="text-[10px] leading-none text-transparent select-none">
                         –
@@ -297,33 +486,81 @@ export default function EventDateCalendar({
         ))}
       </div>
 
+      {/* Draft Selection Summary + Save / Cancel Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-slate-800/80 pt-3">
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-xs font-bold text-slate-100">
+            {draftRange ? (
+              <>
+                <span className="text-accent-text">
+                  {formatDateRangeVerbose(draftRange, nowMs)}
+                </span>
+              </>
+            ) : (
+              'All upcoming dates'
+            )}
+          </p>
+          <p
+            className={`text-[11px] ${
+              rangeTooLong
+                ? 'text-amber-400 font-semibold'
+                : draftNeedsFetch
+                  ? 'text-accent-text/90'
+                  : 'text-slate-400'
+            }`}
+          >
+            {hintText}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-slate-500 hover:text-white transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={rangeTooLong}
+            onClick={() => onSaveDateRange(draftRange)}
+            className="rounded-lg border border-accent bg-accent px-4 py-1.5 text-xs font-bold text-accent-foreground hover:bg-accent-hover disabled:opacity-40 disabled:pointer-events-none transition-colors"
+          >
+            Save
+          </button>
+        </div>
+      </div>
+
       {/* Footer Legend & Horizon Note */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
-        {(anyVictims || anyMySignups) && (
-          <div className="flex flex-wrap items-center gap-3">
-            {anyVictims && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
-                <span>Victims going</span>
-              </span>
-            )}
-            {anyMySignups && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-                <span>My signups</span>
-              </span>
-            )}
-          </div>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/60 pt-2 text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center gap-3">
+          {anyVictims && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
+              <span>Victims going</span>
+            </span>
+          )}
+          {anyMySignups && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span>My signups</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5 text-slate-500">
+            <span className="font-bold">···</span>
+            <span>Load on Save</span>
+          </span>
+        </div>
 
         <span className="text-slate-500">
-          {loading && availableDayKeys.length === 0
+          {loading && !baseMaxDayKey
             ? 'Loading 7-day event schedule…'
-            : maxDayKey
+            : baseMaxDayKey
               ? usedCoreFallback
-                ? `Available dates through ${formatLocalDayCompact(maxDayKey, nowMs)} (Zwift Core ~24–48h fallback).`
-                : `Available dates through ${formatLocalDayCompact(maxDayKey, nowMs)} (7-day ZwiftPower schedule).`
-              : 'No upcoming scheduled events found.'}
+                ? `Preloaded through ${formatLocalDayCompact(baseMaxDayKey, nowMs)} (Zwift Core fallback); later dates load on Save.`
+                : `Preloaded through ${formatLocalDayCompact(baseMaxDayKey, nowMs)} (7-day ZwiftPower); later dates load on Save.`
+              : 'Select a date or range to load events from Zwift.'}
         </span>
       </div>
     </div>
