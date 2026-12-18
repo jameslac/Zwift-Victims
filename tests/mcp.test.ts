@@ -2449,3 +2449,65 @@ test('MCP get_activities uses ZwiftRacing /races 365d fallback and emits partial
     baseRestore();
   }
 });
+
+test('GET /api/zwift/api/event-feed relays from/to/limit/cursor, strips invalid params, and requires Bearer auth', async () => {
+  const accessToken = makeFakeJwt({
+    sub: 'rider-1001',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    iss: 'https://secure.zwift.com/auth/realms/zwift',
+  });
+  const env = createEnv();
+  const originalFetch = globalThis.fetch;
+  let capturedUrl: URL | null = null;
+  let capturedAuth: string | null = null;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+    if (url.hostname === 'us-or-rly101.zwift.com' && url.pathname === '/api/event-feed') {
+      capturedUrl = url;
+      capturedAuth = new Headers(init?.headers).get('Authorization');
+      return Response.json({
+        data: [{ event: { id: 4242, name: 'Future Stage', eventStart: '2026-12-29T18:00:00.000+0000' } }],
+        cursor: 'next-page-token',
+      });
+    }
+    return new Response(`Unhandled mock URL: ${urlStr}`, { status: 404 });
+  }) as typeof globalThis.fetch;
+
+  try {
+    // Missing Bearer auth returns 401
+    const unauthRes = await worker.fetch(
+      new Request('https://zwift-victims.example/api/zwift/api/event-feed?from=1000&to=2000&limit=50'),
+      env,
+    );
+    assert.equal(unauthRes.status, 401);
+
+    // Valid query params forwarded, invalid/unknown params stripped
+    const res = await worker.fetch(
+      new Request(
+        'https://zwift-victims.example/api/zwift/api/event-feed?from=1798000000000&to=1798086399999&limit=50&cursor=abc%2B123%3D&evil=dropme&start=bad',
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      ),
+      env,
+    );
+    assert.equal(res.status, 200);
+    assert.ok(capturedUrl !== null);
+    assert.equal(capturedAuth, `Bearer ${accessToken}`);
+    assert.equal(capturedUrl.searchParams.get('from'), '1798000000000');
+    assert.equal(capturedUrl.searchParams.get('to'), '1798086399999');
+    assert.equal(capturedUrl.searchParams.get('limit'), '50');
+    assert.equal(capturedUrl.searchParams.get('cursor'), 'abc+123=');
+    assert.equal(capturedUrl.searchParams.get('evil'), null);
+    assert.equal(capturedUrl.searchParams.get('start'), null);
+
+    const body = (await res.json()) as { data: Array<{ event: { id: number } }>; cursor: string };
+    assert.equal(body.data.length, 1);
+    assert.equal(body.data[0].event.id, 4242);
+    assert.equal(body.cursor, 'next-page-token');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

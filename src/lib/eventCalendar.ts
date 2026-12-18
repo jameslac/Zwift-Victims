@@ -44,8 +44,17 @@ export interface CalendarEvent {
   hasZwiftPower: boolean;
 }
 
+export interface CalendarDateRange {
+  start: string;
+  end: string;
+}
+
+export const MAX_CALENDAR_LOOKAHEAD_DAYS = 90;
+export const MAX_EXTENDED_RANGE_DAYS = 14;
+
 export interface CalendarFilters {
   query: string;
+  selectedDateRange: CalendarDateRange | null;
   type: 'all' | CalendarEventType;
   victimsOnly: boolean;
   mySignupsOnly: boolean;
@@ -61,6 +70,7 @@ export interface CalendarFilters {
 
 export const DEFAULT_CALENDAR_FILTERS: CalendarFilters = {
   query: '',
+  selectedDateRange: null,
   type: 'all',
   victimsOnly: false,
   mySignupsOnly: false,
@@ -73,6 +83,20 @@ export const DEFAULT_CALENDAR_FILTERS: CalendarFilters = {
   timeOfDay: 'all',
   sortBy: 'start',
 };
+
+export interface CalendarDaySummary {
+  dayKey: string;
+  totalCount: number;
+  matchingCount: number;
+  victimEventCount: number;
+  mySignupCount: number;
+}
+
+export interface CalendarGridCell {
+  dayKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+}
 
 export interface VictimInEvent {
   rider: FavoriteRider;
@@ -515,6 +539,19 @@ export function mergeCalendarEvents(
   return Array.from(byId.values()).sort((a, b) => a.startSec - b.startSec);
 }
 
+function parseZwiftEventStartSec(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw > 1e12) return Math.floor(raw / 1000);
+    if (raw > 0) return Math.floor(raw);
+    return null;
+  }
+  if (typeof raw === 'string') {
+    const ms = Date.parse(raw.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+  return null;
+}
+
 export function normalizeCoreUpcomingEvents(
   coreEvents: ZwiftPublicEvent[],
   zrEvents: ZwiftRacingUpcomingEvent[] = [],
@@ -533,9 +570,8 @@ export function normalizeCoreUpcomingEvents(
     if (typeof ev.id !== 'number' || !Number.isFinite(ev.id)) continue;
     const eventId = String(ev.id);
     if (byId.has(eventId)) continue;
-    const startMs = ev.eventStart ? Date.parse(ev.eventStart.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) : NaN;
-    if (!Number.isFinite(startMs)) continue;
-    const startSec = Math.floor(startMs / 1000);
+    const startSec = parseZwiftEventStartSec(ev.eventStart);
+    if (startSec === null) continue;
     if (startSec < cutoffSec) continue;
 
     const zr = zrById.get(eventId);
@@ -551,7 +587,7 @@ export function normalizeCoreUpcomingEvents(
     if (sport === 'RUNNING') {
       eventType = 'run';
       eventTypeLabel = 'Run';
-    } else if (rawType === 'WORKOUT') {
+    } else if (rawType === 'WORKOUT' || rawType === 'GROUP_WORKOUT') {
       eventType = 'workout';
       eventTypeLabel = 'Workout';
     } else if (rawType === 'TEAM_TIME_TRIAL' || /\b(ttt|team\s+time\s+trial)\b/i.test(title)) {
@@ -685,6 +721,12 @@ export function filterAndSortCalendarEvents(
   const q = filters.query.trim().toLowerCase();
 
   const filtered = events.filter((ev) => {
+    if (filters.selectedDateRange !== null) {
+      const dayKey = getLocalDayKey(ev.startSec);
+      if (dayKey < filters.selectedDateRange.start || dayKey > filters.selectedDateRange.end) {
+        return false;
+      }
+    }
     if (filters.type !== 'all' && ev.eventType !== filters.type) return false;
     const victims = context.victimsByEventId.get(ev.eventId);
     if (filters.victimsOnly && (!victims || victims.length === 0)) return false;
@@ -773,17 +815,82 @@ export function formatEventCountdown(startSec: number, nowMs = Date.now()): stri
   return remHours > 0 ? `In ${days}d ${remHours}h` : `In ${days}d`;
 }
 
-export function getLocalDayKey(startSec: number): string {
-  const d = new Date(startSec * 1000);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+export function toLocalDayKeyFromDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
+export function getLocalDayKey(startSec: number): string {
+  return toLocalDayKeyFromDate(new Date(startSec * 1000));
+}
+
+export function parseLocalDayKey(dayKey: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day);
+  if (year < 100) date.setFullYear(year);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+export function addDaysToLocalDayKey(dayKey: string, deltaDays: number): string | null {
+  const parsed = parseLocalDayKey(dayKey);
+  if (!parsed) return null;
+  const next = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() + deltaDays);
+  return toLocalDayKeyFromDate(next);
+}
+
+export function formatLocalDayCompact(dayKey: string, nowMs = Date.now()): string {
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
+  const todayKey = toLocalDayKeyFromDate(new Date(nowMs));
+  if (dayKey === todayKey) {
+    const shortDate = target.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+    return `Today, ${shortDate}`;
+  }
+  return target.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatLocalDayFull(dayKey: string): string {
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
+  return target.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function formatMonthHeading(year: number, monthIndex: number): string {
+  return new Date(year, monthIndex, 1).toLocaleDateString(undefined, {
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 export function formatLocalDayHeading(dayKey: string, nowMs = Date.now()): string {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const target = new Date(y, (m || 1) - 1, d || 1);
+  const target = parseLocalDayKey(dayKey);
+  if (!target) return dayKey;
   const formatted = target.toLocaleDateString(undefined, {
     weekday: 'short',
     month: 'short',
@@ -791,13 +898,238 @@ export function formatLocalDayHeading(dayKey: string, nowMs = Date.now()): strin
   });
 
   const today = new Date(nowMs);
-  const todayKey = getLocalDayKey(Math.floor(today.getTime() / 1000));
+  const todayKey = toLocalDayKeyFromDate(today);
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
-  const tomorrowKey = getLocalDayKey(Math.floor(tomorrow.getTime() / 1000));
+  const tomorrowKey = toLocalDayKeyFromDate(tomorrow);
 
   if (dayKey === todayKey) return `Today — ${formatted}`;
   if (dayKey === tomorrowKey) return `Tomorrow — ${formatted}`;
   return formatted;
+}
+
+export function buildMonthCalendarGrid(year: number, monthIndex: number): CalendarGridCell[] {
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const startWeekday = firstOfMonth.getDay();
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+
+  const cells: CalendarGridCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const cellDate = new Date(year, monthIndex, 1 - startWeekday + i);
+    cells.push({
+      dayKey: toLocalDayKeyFromDate(cellDate),
+      dayNumber: cellDate.getDate(),
+      inCurrentMonth: cellDate.getFullYear() === year && cellDate.getMonth() === monthIndex,
+    });
+  }
+  return cells;
+}
+
+export function summarizeEventsByLocalDay(
+  allEvents: CalendarEvent[],
+  matchingNonDateEvents: CalendarEvent[],
+  context: {
+    victimsByEventId: Map<string, VictimInEvent[]>;
+    mySignedUpEventIds: Set<string>;
+  },
+): {
+  byDay: Map<string, CalendarDaySummary>;
+  availableDayKeys: string[];
+  minDayKey: string | null;
+  maxDayKey: string | null;
+} {
+  const byDay = new Map<string, CalendarDaySummary>();
+
+  for (const ev of allEvents) {
+    const dayKey = getLocalDayKey(ev.startSec);
+    let summary = byDay.get(dayKey);
+    if (!summary) {
+      summary = {
+        dayKey,
+        totalCount: 0,
+        matchingCount: 0,
+        victimEventCount: 0,
+        mySignupCount: 0,
+      };
+      byDay.set(dayKey, summary);
+    }
+    summary.totalCount += 1;
+    if ((context.victimsByEventId.get(ev.eventId)?.length ?? 0) > 0) {
+      summary.victimEventCount += 1;
+    }
+    if (context.mySignedUpEventIds.has(ev.eventId)) {
+      summary.mySignupCount += 1;
+    }
+  }
+
+  for (const ev of matchingNonDateEvents) {
+    const dayKey = getLocalDayKey(ev.startSec);
+    const summary = byDay.get(dayKey);
+    if (summary) {
+      summary.matchingCount += 1;
+    }
+  }
+
+  const availableDayKeys = Array.from(byDay.keys()).sort();
+  return {
+    byDay,
+    availableDayKeys,
+    minDayKey: availableDayKeys[0] ?? null,
+    maxDayKey: availableDayKeys[availableDayKeys.length - 1] ?? null,
+  };
+}
+
+export function normalizeDateRange(a: string, b: string): CalendarDateRange {
+  return a <= b ? { start: a, end: b } : { start: b, end: a };
+}
+
+export function countDaysInRange(range: CalendarDateRange): number {
+  const norm = normalizeDateRange(range.start, range.end);
+  const start = parseLocalDayKey(norm.start);
+  const end = parseLocalDayKey(norm.end);
+  if (!start || !end) return 0;
+  // Use local noon so DST transitions never cause off-by-one day counts.
+  const startNoon = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 12).getTime();
+  const endNoon = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 12).getTime();
+  return Math.round((endNoon - startNoon) / 86_400_000) + 1;
+}
+
+export function localDayRangeToEpochMs(
+  range: CalendarDateRange,
+): { fromMs: number; toMs: number } | null {
+  const norm = normalizeDateRange(range.start, range.end);
+  const start = parseLocalDayKey(norm.start);
+  const end = parseLocalDayKey(norm.end);
+  if (!start || !end) return null;
+  const fromMs = new Date(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate(),
+    0,
+    0,
+    0,
+    0,
+  ).getTime();
+  const toMs = new Date(
+    end.getFullYear(),
+    end.getMonth(),
+    end.getDate(),
+    23,
+    59,
+    59,
+    999,
+  ).getTime();
+  return { fromMs, toMs };
+}
+
+export function formatDateRangeCompact(range: CalendarDateRange, nowMs = Date.now()): string {
+  const norm = normalizeDateRange(range.start, range.end);
+  if (norm.start === norm.end) {
+    return formatLocalDayCompact(norm.start, nowMs);
+  }
+  const start = parseLocalDayKey(norm.start);
+  const end = parseLocalDayKey(norm.end);
+  if (!start || !end) return `${norm.start} – ${norm.end}`;
+  const startMonth = start.toLocaleDateString(undefined, { month: 'short' });
+  const endMonth = end.toLocaleDateString(undefined, { month: 'short' });
+  if (start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth()) {
+    return `${startMonth} ${start.getDate()} – ${end.getDate()}`;
+  }
+  return `${startMonth} ${start.getDate()} – ${endMonth} ${end.getDate()}`;
+}
+
+export function formatDateRangeVerbose(range: CalendarDateRange, nowMs = Date.now()): string {
+  const norm = normalizeDateRange(range.start, range.end);
+  if (norm.start === norm.end) {
+    return formatLocalDayCompact(norm.start, nowMs);
+  }
+  const days = countDaysInRange(norm);
+  return `${formatLocalDayCompact(norm.start, nowMs)} – ${formatLocalDayCompact(norm.end, nowMs)} (${days} days)`;
+}
+
+export function mergeExtendedCoreEvents(
+  baseEvents: CalendarEvent[],
+  coreEvents: ZwiftPublicEvent[],
+  zrEvents: ZwiftRacingUpcomingEvent[] = [],
+  nowMs = Date.now(),
+): CalendarEvent[] {
+  if (coreEvents.length === 0) return baseEvents;
+  const byId = new Map<string, CalendarEvent>();
+  for (const ev of baseEvents) {
+    byId.set(ev.eventId, ev);
+  }
+  const normalizedCore = normalizeCoreUpcomingEvents(coreEvents, zrEvents, nowMs);
+  let added = false;
+  for (const ev of normalizedCore) {
+    if (!byId.has(ev.eventId)) {
+      byId.set(ev.eventId, ev);
+      added = true;
+    }
+  }
+  if (!added) return baseEvents;
+  return Array.from(byId.values()).sort((a, b) => a.startSec - b.startSec);
+}
+
+const BASE_OVERLAP_MS = 30 * 60_000;
+
+export function planExtendedFetch(
+  range: CalendarDateRange,
+  baseMaxStartSec: number | null,
+  coveredRanges: ReadonlyArray<{ fromMs: number; toMs: number }>,
+): { needed: boolean; fetchFromMs: number; fetchToMs: number } | null {
+  const bounds = localDayRangeToEpochMs(range);
+  if (!bounds) return null;
+
+  let neededFrom = bounds.fromMs;
+  const neededTo = bounds.toMs;
+
+  if (baseMaxStartSec !== null && Number.isFinite(baseMaxStartSec)) {
+    const baseEndMs = baseMaxStartSec * 1000;
+    if (neededTo <= baseEndMs) {
+      return { needed: false, fetchFromMs: 0, fetchToMs: 0 };
+    }
+    neededFrom = Math.max(neededFrom, baseEndMs - BASE_OVERLAP_MS);
+  }
+
+  // Merge overlapping/adjacent covered windows and subtract them from [neededFrom, neededTo].
+  const sorted = coveredRanges
+    .filter((c) => Number.isFinite(c.fromMs) && Number.isFinite(c.toMs) && c.fromMs <= c.toMs)
+    .sort((a, b) => a.fromMs - b.fromMs);
+
+  const merged: Array<{ fromMs: number; toMs: number }> = [];
+  for (const item of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && item.fromMs <= prev.toMs + 1000) {
+      prev.toMs = Math.max(prev.toMs, item.toMs);
+    } else {
+      merged.push({ fromMs: item.fromMs, toMs: item.toMs });
+    }
+  }
+
+  const gaps: Array<{ fromMs: number; toMs: number }> = [];
+  let cursor = neededFrom;
+  for (const cov of merged) {
+    if (cov.toMs < cursor) continue;
+    if (cov.fromMs > neededTo) break;
+    if (cov.fromMs > cursor) {
+      gaps.push({ fromMs: cursor, toMs: cov.fromMs - 1 });
+    }
+    cursor = Math.max(cursor, cov.toMs + 1);
+    if (cursor > neededTo) break;
+  }
+  if (cursor <= neededTo) {
+    gaps.push({ fromMs: cursor, toMs: neededTo });
+  }
+
+  if (gaps.length === 0) {
+    return { needed: false, fetchFromMs: 0, fetchToMs: 0 };
+  }
+
+  return {
+    needed: true,
+    fetchFromMs: gaps[0].fromMs,
+    fetchToMs: gaps[gaps.length - 1].toMs,
+  };
 }
 
 export function formatDurationSecondsCompact(sec: number | undefined): string | undefined {

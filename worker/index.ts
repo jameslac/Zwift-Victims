@@ -62,12 +62,17 @@ const ZWIFT_API_ALLOWLIST = [
   /^\/api\/activities\/\d+$/,
   /^\/api\/race-results\/entries$/,
   /^\/api\/public\/events\/(upcoming|\d+)$/,
+  /^\/api\/event-feed$/,
   /^\/api\/power-curve\/(power-profile|best-all-time|all-time|best)$/,
   /^\/api\/competition-metrics\/\d+$/,
 ];
 const ALLOWED_CORE_QUERY_PARAMS: Record<string, RegExp> = {
   start: /^\d+$/,
   limit: /^\d+$/,
+  from: /^\d+$/,
+  to: /^\d+$/,
+  // eslint-disable-next-line no-control-regex
+  cursor: /^[^\x00-\x1f\x7f]{1,512}$/,
   event_subgroup_id: /^\d+$/,
   fetchSnapshots: /^(true|false)$/,
   fetchEvent: /^(true|false)$/,
