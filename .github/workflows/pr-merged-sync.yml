@@ -14,7 +14,7 @@ jobs:
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.repo.full_name == github.repository
-    uses: jameslac/github-workflows/.github/workflows/pr-merged-sync.yml@5aa1a38ac157185ba6cf8f43619098ed3bdf0a3c # main
+    uses: jameslac/github-workflows/.github/workflows/pr-merged-sync.yml@5cb1ba04c6833d801a6ab73ea59fc1b6ec5c5ad2 # main
     secrets:
       TRELLO_API_KEY: ${{ secrets.TRELLO_API_KEY }}
       TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
