@@ -3,8 +3,12 @@
  * seroval payload embedded in ZwiftRacing.app HTML responses (no eval).
  */
 
+const MAX_SEROVAL_DEPTH = 64;
+const MAX_SEROVAL_REF_INDEX = 100_000;
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function parseSeroval(src: string): unknown {
-  const refs: unknown[] = [];
+  const refs = new Map<number, unknown>();
   let i = 0;
   const n = src.length;
 
@@ -40,7 +44,10 @@ function parseSeroval(src: string): unknown {
     return out;
   }
 
-  function parseValue(): unknown {
+  function parseValue(depth: number): unknown {
+    if (depth > MAX_SEROVAL_DEPTH) {
+      throw new RangeError('Seroval nesting depth exceeded');
+    }
     skipWs();
     if (i >= n) return undefined;
 
@@ -50,14 +57,15 @@ function parseSeroval(src: string): unknown {
       while (i < n && src[i] !== ']') i++;
       const idx = Number(src.slice(start, i));
       if (i < n && src[i] === ']') i++;
+      const validIdx = Number.isInteger(idx) && idx >= 0 && idx < MAX_SEROVAL_REF_INDEX;
       skipWs();
       if (i < n && src[i] === '=') {
         i++;
-        const val = parseValue();
-        refs[idx] = val;
+        const val = parseValue(depth + 1);
+        if (validIdx) refs.set(idx, val);
         return val;
       }
-      return refs[idx];
+      return validIdx ? refs.get(idx) : undefined;
     }
 
     const ch = src[i];
@@ -77,7 +85,8 @@ function parseSeroval(src: string): unknown {
         }
         skipWs();
         if (i < n && src[i] === ':') i++;
-        if (key) obj[key] = parseValue();
+        const val = parseValue(depth + 1);
+        if (key && !FORBIDDEN_OBJECT_KEYS.has(key)) obj[key] = val;
         skipWs();
         if (i < n && src[i] === ',') i++;
         skipWs();
@@ -93,7 +102,7 @@ function parseSeroval(src: string): unknown {
       skipWs();
       while (i < n && src[i] !== ']') {
         const before = i;
-        arr.push(parseValue());
+        arr.push(parseValue(depth + 1));
         skipWs();
         if (i < n && src[i] === ',') i++;
         skipWs();
@@ -119,7 +128,11 @@ function parseSeroval(src: string): unknown {
     return Number(raw);
   }
 
-  return parseValue();
+  try {
+    return parseValue(0);
+  } catch {
+    return null;
+  }
 }
 
 function parseTsrMatches(html: string): unknown[] {

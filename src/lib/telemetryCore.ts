@@ -977,7 +977,12 @@ export function detectPowerIntervals(
 
 export function csvCell(value: string | number | undefined | null): string {
   if (value === undefined || value === null) return '';
-  const str = String(value);
+  const raw = String(value);
+  const needsFormulaGuard =
+    typeof value === 'string' &&
+    raw.length > 0 &&
+    (/^[=+@\t\r]/.test(raw) || (raw.startsWith('-') && !Number.isFinite(Number(raw))));
+  const str = needsFormulaGuard ? `'${raw}` : raw;
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

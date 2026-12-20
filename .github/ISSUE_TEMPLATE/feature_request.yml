@@ -1,0 +1,16 @@
+name: Feature Request
+description: Suggest an improvement or new feature
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature summary
+      description: What problem does this solve or what capability would you like to see?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / Context
+      description: Any relevant pages, Zwift/ZwiftPower/ZwiftRacing data sources, or mockups.

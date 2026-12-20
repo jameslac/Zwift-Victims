@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Zwift-Victims
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug (please do not include passwords, tokens, or personal credentials).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Navigate to ...
+        2. Click ...
+        3. Observe ...
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: e.g., iOS Safari PWA, Chrome Desktop, Claude MCP client

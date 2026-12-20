@@ -16,6 +16,7 @@ import {
   toBase64Url,
 } from './mcpAuth';
 import type { EncryptedZwiftBundle, McpEnv } from './mcpAuth';
+import { checkRateLimit, RATE_LIMITS } from './security';
 import { extractBearerToken, fetchZwiftMeProfile, jsonResponse } from './zwiftUpstream';
 
 const OAUTH_CORS_HEADERS: Record<string, string> = {
@@ -27,6 +28,7 @@ const OAUTH_CORS_HEADERS: Record<string, string> = {
 const OAUTH_CLIENT_TTL_SEC = 180 * 86400; // 180 days
 const OAUTH_CODE_TTL_SEC = 300; // 5 minutes
 const MAX_REGISTER_BODY_BYTES = 8192;
+const MAX_TOKEN_BODY_BYTES = 16384;
 const MAX_CIMD_BODY_BYTES = 32768;
 
 const CLIENT_ID_KV_RE = /^zv_cid_[A-Za-z0-9_-]{16,64}$/;
@@ -430,6 +432,16 @@ export async function handleOAuthRegister(request: Request, env: McpEnv): Promis
     return oauthError('method_not_allowed', 'POST required.', 405, { Allow: 'POST, OPTIONS' });
   }
 
+  const rl = checkRateLimit(request, RATE_LIMITS.oauthRegister);
+  if (!rl.allowed) {
+    return oauthError(
+      'temporarily_unavailable',
+      'Too many client registration requests. Please try again shortly.',
+      429,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
+
   const kv = env.MCP_TOKENS;
   if (!kv) {
     return oauthError('temporarily_unavailable', KV_SETUP_NOTE, 503);
@@ -553,6 +565,15 @@ export async function handleOAuthRegister(request: Request, env: McpEnv): Promis
 export async function handleOAuthClientInfoApi(request: Request, env: McpEnv): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse({ error: 'method_not_allowed' }, 405);
+  }
+
+  const rl = checkRateLimit(request, RATE_LIMITS.oauthClientInfo);
+  if (!rl.allowed) {
+    return jsonResponse(
+      { error: 'too_many_requests', message: 'Too many client lookup requests. Try again shortly.' },
+      429,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
   }
 
   if (!isMcpStorageConfigured(env)) {
@@ -774,16 +795,23 @@ function parseBasicAuthHeader(
   }
 }
 
-async function parseTokenRequestParams(request: Request): Promise<Record<string, unknown> | null> {
+type ParsedTokenBody =
+  | { ok: true; params: Record<string, unknown> }
+  | { ok: false; tooLarge: boolean };
+
+async function parseTokenRequestParams(request: Request): Promise<ParsedTokenBody> {
   const contentType = (request.headers.get('Content-Type') ?? '').toLowerCase();
   const text = await request.text().catch(() => '');
-  if (!text) return {};
+  if (text.length > MAX_TOKEN_BODY_BYTES) return { ok: false, tooLarge: true };
+  if (!text) return { ok: true, params: {} };
   if (contentType.includes('application/json')) {
     try {
       const parsed = JSON.parse(text);
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ok: true, params: parsed as Record<string, unknown> }
+        : { ok: false, tooLarge: false };
     } catch {
-      return null;
+      return { ok: false, tooLarge: false };
     }
   }
   const search = new URLSearchParams(text);
@@ -791,7 +819,7 @@ async function parseTokenRequestParams(request: Request): Promise<Record<string,
   for (const [k, v] of search.entries()) {
     out[k] = v;
   }
-  return out;
+  return { ok: true, params: out };
 }
 
 export async function handleOAuthToken(request: Request, env: McpEnv): Promise<Response> {
@@ -800,15 +828,29 @@ export async function handleOAuthToken(request: Request, env: McpEnv): Promise<R
     return oauthError('method_not_allowed', 'POST required.', 405, { Allow: 'POST, OPTIONS' });
   }
 
+  const rl = checkRateLimit(request, RATE_LIMITS.oauthToken);
+  if (!rl.allowed) {
+    return oauthError(
+      'temporarily_unavailable',
+      'Too many token requests. Please try again shortly.',
+      429,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
+
   const kv = env.MCP_TOKENS;
   if (!kv) {
     return oauthError('temporarily_unavailable', KV_SETUP_NOTE, 503);
   }
 
-  const params = await parseTokenRequestParams(request);
-  if (!params) {
+  const parsedBody = await parseTokenRequestParams(request);
+  if (!parsedBody.ok) {
+    if (parsedBody.tooLarge) {
+      return oauthError('invalid_request', 'Token request payload too large.', 413);
+    }
     return oauthError('invalid_request', 'Malformed token request body.');
   }
+  const params = parsedBody.params;
 
   const basic = parseBasicAuthHeader(request.headers.get('Authorization'));
   if (basic && !basic.ok) {
@@ -1031,7 +1073,21 @@ export async function handleOAuthRevoke(request: Request, env: McpEnv): Promise<
     return oauthError('method_not_allowed', 'POST required.', 405, { Allow: 'POST, OPTIONS' });
   }
 
-  const params = await parseTokenRequestParams(request);
+  const rl = checkRateLimit(request, RATE_LIMITS.oauthToken);
+  if (!rl.allowed) {
+    return oauthError(
+      'temporarily_unavailable',
+      'Too many revocation requests. Please try again shortly.',
+      429,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
+
+  const parsedBody = await parseTokenRequestParams(request);
+  if (!parsedBody.ok && parsedBody.tooLarge) {
+    return oauthError('invalid_request', 'Revocation request payload too large.', 413);
+  }
+  const params = parsedBody.ok ? parsedBody.params : null;
   const hasToken = Boolean(params && typeof params.token === 'string' && params.token.trim());
   if (hasToken) {
     await revokeMcpTokenByValue(env, params!.token as string);

@@ -21,17 +21,25 @@ Zwift has no official public API docs; these community references cover `/api/pr
 ## Local Development & Deployment
 ```bash
 # Install dependencies
-npm install
+npm ci
 
 # Start local Vite dev server
 npm run dev
 
-# Build production PWA + verify TypeScript
+# Lint, run all unit tests, and build production PWA
+npm run lint
+npm test
 npm run build
 
 # Deploy to Cloudflare (or let Cloudflare Git integration deploy automatically on push)
 npm run deploy
 ```
+
+## Security & Privacy
+- **No password storage:** Zwift does not offer third-party OAuth redirects, so login credentials are forwarded once through the Cloudflare Worker directly to `secure.zwift.com` and are never logged or stored.
+- **Local browser session:** Zwift OIDC tokens live in your browser's `localStorage` (`zv.tokens`); optional ZwiftPower SSO cookies live in an `HttpOnly; SameSite=Strict; Secure` cookie scoped only to `/api/zwiftpower`. Signing out clears both.
+- **Encrypted MCP token vault:** If you connect an AI client over `/mcp`, Zwift tokens are AES-256-GCM encrypted at rest in Cloudflare KV using a split key derived from your client-held bearer secret plus an optional server-side `MCP_TOKEN_PEPPER` Worker secret.
+- **Self-hosting & reporting:** You can deploy your own isolated instance to Cloudflare Workers (`wrangler.jsonc`). See [`SECURITY.md`](./SECURITY.md) for full hardening details and private vulnerability reporting, and [`CONTRIBUTING.md`](./CONTRIBUTING.md) for contributor guidelines.
 
 ### PR Preview Cleanup (GitHub Actions)
 Every PR/branch builds an isolated Cloudflare Worker Preview via `wrangler preview` (`wrangler.jsonc` `"previews"`). [`.github/workflows/cleanup-preview.yml`](./.github/workflows/cleanup-preview.yml) calls the shared reusable workflow in [`jameslac/github-workflows`](https://github.com/jameslac/github-workflows) (`cloudflare-preview-cleanup.yml`), which automatically deletes the branch's Worker Preview via `npx wrangler preview delete --name "<branch>" --skip-confirmation` when a PR is closed/merged or its branch is deleted.

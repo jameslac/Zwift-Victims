@@ -13,5 +13,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'delete' && github.event.ref_type == 'branch')
-    uses: jameslac/github-workflows/.github/workflows/cloudflare-preview-cleanup.yml@main
-    secrets: inherit
+    uses: jameslac/github-workflows/.github/workflows/cloudflare-preview-cleanup.yml@5aa1a38ac157185ba6cf8f43619098ed3bdf0a3c # main
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -696,6 +696,10 @@ export async function refreshZwiftAccessToken(
   }
 }
 
+const UPSTREAM_FETCH_TIMEOUT_MS = 15_000;
+const ZWIFTRACING_FETCH_TIMEOUT_MS = 12_000;
+const MAX_ZWIFTRACING_HTML_BYTES = 6 * 1024 * 1024;
+
 export async function fetchZwiftCoreJson<T>(
   accessToken: string,
   path: string,
@@ -708,6 +712,7 @@ export async function fetchZwiftCoreJson<T>(
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
     await res.body?.cancel();
@@ -769,6 +774,7 @@ export async function getZwiftPowerCookies(forceRefresh = false): Promise<string
   const res = await fetch(ZWIFTPOWER_COOKIE_SEED_URL, {
     redirect: 'manual',
     headers: ZP_BROWSER_HEADERS,
+    signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
   });
   await res.body?.cancel();
   const pairs = res.headers
@@ -791,7 +797,10 @@ export async function fetchZwiftPowerWithCookies(
     Referer: `${ZWIFTPOWER_BASE}/`,
   };
   if (cookies) headers.Cookie = cookies;
-  return fetch(`${ZWIFTPOWER_BASE}${path}`, { headers });
+  return fetch(`${ZWIFTPOWER_BASE}${path}`, {
+    headers,
+    signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+  });
 }
 
 export async function fetchZwiftPowerJson<T>(path: string): Promise<T | null> {
@@ -810,14 +819,34 @@ export async function fetchZwiftPowerJson<T>(path: string): Promise<T | null> {
 }
 
 export async function fetchZwiftRacingHtml(upstreamPath: string): Promise<string | Response> {
-  const upstream = await fetch(`${ZWIFTRACING_BASE}${upstreamPath}`, {
-    headers: { Accept: 'text/html' },
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${ZWIFTRACING_BASE}${upstreamPath}`, {
+      headers: { Accept: 'text/html' },
+      signal: AbortSignal.timeout(ZWIFTRACING_FETCH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    return jsonResponse(
+      { error: isTimeout ? 'zwiftracing_upstream_timeout' : 'zwiftracing_upstream_error' },
+      isTimeout ? 504 : 502,
+    );
+  }
   if (!upstream.ok) {
     await upstream.body?.cancel();
     return jsonResponse({ error: 'zwiftracing_upstream_error', status: upstream.status }, upstream.status);
   }
-  return upstream.text();
+  const contentLenRaw = upstream.headers.get('Content-Length');
+  const contentLen = contentLenRaw ? Number(contentLenRaw) : NaN;
+  if (Number.isFinite(contentLen) && contentLen > MAX_ZWIFTRACING_HTML_BYTES) {
+    await upstream.body?.cancel();
+    return jsonResponse({ error: 'zwiftracing_payload_too_large' }, 502);
+  }
+  const html = await upstream.text();
+  if (html.length > MAX_ZWIFTRACING_HTML_BYTES) {
+    return jsonResponse({ error: 'zwiftracing_payload_too_large' }, 502);
+  }
+  return html;
 }
 
 export async function fetchZwiftRacingRiderData(

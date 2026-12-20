@@ -10,6 +10,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = [
 ] as const;
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const MAX_JSON_RPC_BATCH = 20;
+const MAX_MCP_BODY_BYTES = 256 * 1024;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -234,9 +235,17 @@ export async function handleMcpEndpoint(request: Request, env: McpEnv): Promise<
     );
   }
 
+  const rawBody = await request.text().catch(() => '');
+  if (rawBody.length > MAX_MCP_BODY_BYTES) {
+    return mcpJsonResponse(
+      rpcError(null, -32600, `Request body exceeds limit of ${MAX_MCP_BODY_BYTES} bytes`),
+      413,
+    );
+  }
+
   let parsedBody: unknown;
   try {
-    parsedBody = await request.json();
+    parsedBody = JSON.parse(rawBody);
   } catch {
     return mcpJsonResponse(rpcError(null, -32700, 'Parse error: invalid JSON'), 400);
   }
