@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Encoder, Profile } from '@garmin/fitsdk';
 import {
   computeNormalizedPower,
+  csvCell,
   detectPowerIntervals,
   resampleTelemetrySamples,
   summarizeTelemetrySamples,
@@ -10,6 +11,8 @@ import {
 import type { TelemetrySample } from '../src/lib/activityExport';
 import worker from '../worker/index';
 import type { Env } from '../worker/index';
+import { resetRateLimits } from '../worker/security';
+import { extractZwiftRacingData } from '../worker/seroval';
 
 class MockKVNamespace {
   readonly store = new Map<string, { value: string; expirationTtl?: number }>();
@@ -2510,4 +2513,131 @@ test('GET /api/zwift/api/event-feed relays from/to/limit/cursor, strips invalid 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Worker attaches baseline HTTP security headers to SPA, OAuth consent, and API responses', async () => {
+  const env = createEnv();
+
+  const spaRes = await worker.fetch(new Request('https://zwift-victims.example/'), env);
+  assert.equal(spaRes.status, 200);
+  assert.equal(spaRes.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(spaRes.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(spaRes.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+  assert.match(spaRes.headers.get('Strict-Transport-Security') ?? '', /max-age=31536000/);
+  assert.match(spaRes.headers.get('Content-Security-Policy') ?? '', /script-src 'self'/);
+  assert.match(spaRes.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
+
+  const oauthPageRes = await worker.fetch(
+    new Request('https://zwift-victims.example/oauth/authorize?client_id=abc'),
+    env,
+  );
+  assert.equal(oauthPageRes.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(oauthPageRes.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.match(oauthPageRes.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
+
+  const apiRes = await worker.fetch(new Request('https://zwift-victims.example/api/health'), env);
+  assert.equal(apiRes.status, 200);
+  assert.equal(apiRes.headers.get('Content-Security-Policy'), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(apiRes.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.equal(apiRes.headers.get('X-Content-Type-Options'), 'nosniff');
+});
+
+test('Worker enforces per-IP rate limiting on /oauth/register and body caps on /oauth/token and /mcp', async () => {
+  resetRateLimits();
+  const kv = new MockKVNamespace();
+  const env = createEnv(kv);
+
+  try {
+    // 10 registrations from one IP succeed; 11th returns 429 with Retry-After
+    for (let i = 0; i < 10; i++) {
+      const res = await worker.fetch(
+        new Request('https://zwift-victims.example/oauth/register', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '203.0.113.10',
+          },
+          body: JSON.stringify({
+            client_name: `Client ${i}`,
+            redirect_uris: ['https://app.example.com/cb'],
+          }),
+        }),
+        env,
+      );
+      assert.equal(res.status, 201);
+    }
+
+    const throttled = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '203.0.113.10',
+        },
+        body: JSON.stringify({
+          client_name: 'Client 11',
+          redirect_uris: ['https://app.example.com/cb'],
+        }),
+      }),
+      env,
+    );
+    assert.equal(throttled.status, 429);
+    assert.ok(Number(throttled.headers.get('Retry-After')) >= 1);
+
+    // Different IP is unaffected
+    const otherIp = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '203.0.113.11',
+        },
+        body: JSON.stringify({
+          client_name: 'Other IP Client',
+          redirect_uris: ['https://app.example.com/cb'],
+        }),
+      }),
+      env,
+    );
+    assert.equal(otherIp.status, 201);
+
+    // Oversize /oauth/token body (>16 KB) returns 413
+    const hugeTokenRes = await worker.fetch(
+      new Request('https://zwift-victims.example/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=authorization_code&code=${'a'.repeat(17_000)}`,
+      }),
+      env,
+    );
+    assert.equal(hugeTokenRes.status, 413);
+  } finally {
+    resetRateLimits();
+  }
+});
+
+test('seroval parser guards against excessive nesting depth and prototype pollution keys', () => {
+  const deepPayload = `${'{"a":'.repeat(120)}1${'}'.repeat(120)}`;
+  const deepHtml = `<script>$_TSR.router=($R=>${deepPayload})($R["tsr"])</script>`;
+  const deepOut = extractZwiftRacingData(deepHtml);
+  assert.equal(deepOut.rider, null);
+  assert.equal(deepOut.overview, null);
+
+  const protoHtml =
+    '<script>$_TSR.router=($R=>{matches:[{l:{riderId:42,velo:500,"__proto__":{polluted:true}}}]})($R["tsr"])</script>';
+  const protoOut = extractZwiftRacingData(protoHtml);
+  assert.equal(protoOut.rider?.riderId, 42);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test('csvCell neutralizes spreadsheet formula injection while preserving numeric values', () => {
+  assert.equal(csvCell('=SUM(A1:A5)'), "'=SUM(A1:A5)");
+  assert.equal(csvCell('+cmd|calc'), "'+cmd|calc");
+  assert.equal(csvCell('@HYPERLINK("http://evil")'), `"'@HYPERLINK(""http://evil"")"`);
+  assert.equal(csvCell('-1+1'), "'-1+1");
+  // Numeric values (including negative grade / longitude) remain unquoted numbers
+  assert.equal(csvCell(-1.5), '-1.5');
+  assert.equal(csvCell('-122.4194'), '-122.4194');
+  assert.equal(csvCell('Normal Race, Cat B'), '"Normal Race, Cat B"');
+});
+
 

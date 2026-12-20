@@ -80,8 +80,9 @@ Zwift-Victims/
 │   ├── mcpAuth.ts            # Split-key AES-256-GCM MCP token vault (MCP_TOKENS KV), OAuth token pairs & /api/mcp/tokens CRUD
 │   ├── mcpOAuth.ts           # MCP OAuth 2.1 authorization server (PRM, AS metadata, DCR, CIMD, PKCE S256, token/revoke)
 │   ├── mcpTools.ts           # 7 read-only MCP tools with rider-ownership enforcement
+│   ├── security.ts           # HTTP security headers (CSP, clickjacking, HSTS) & per-IP sliding-window rate limits
 │   ├── zwiftUpstream.ts      # Shared Zwift Core / ZwiftPower / ZwiftRacing / S3 FIT fetchers
-│   └── seroval.ts            # Safe recursive-descent parser for ZwiftRacing SSR payloads
+│   └── seroval.ts            # Safe depth-bounded recursive-descent parser for ZwiftRacing SSR payloads
 ├── src/                      # Frontend PWA source code
 │   ├── api/                  # Modular API clients (Zwift Core, ZP, ZR, MCP token management)
 │   ├── auth/                 # AuthContext (session tokens & Zwift authentication state)

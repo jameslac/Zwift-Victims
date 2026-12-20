@@ -10,6 +10,7 @@ import {
   handleOAuthToken,
   handleProtectedResourceMetadata,
 } from './mcpOAuth';
+import { applySecurityHeaders, checkRateLimit, RATE_LIMITS } from './security';
 import {
   extractZwiftRacingData,
   extractZwiftRacingEventData,
@@ -190,6 +191,15 @@ async function requireVerifiedZwiftAuth(request: Request): Promise<Response | nu
  */
 async function handleToken(request: Request, url: URL): Promise<Response> {
   if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
+
+  const rl = checkRateLimit(request, RATE_LIMITS.zwiftAuthToken);
+  if (!rl.allowed) {
+    return jsonResponse(
+      { error: 'too_many_requests', message: 'Too many authentication attempts. Try again shortly.' },
+      429,
+      { 'Retry-After': String(rl.retryAfterSec) },
+    );
+  }
 
   const incoming = await request.formData().catch(() => null);
   if (!incoming) return jsonResponse({ error: 'invalid_request' }, 400);
@@ -632,97 +642,101 @@ async function handleActivityFitnessData(
   });
 }
 
+async function routeRequest(request: Request, env: Env, url: URL): Promise<Response> {
+  if (url.pathname === '/mcp' || url.pathname === '/mcp/') {
+    return handleMcpEndpoint(request, env);
+  }
+
+  if (
+    url.pathname === '/.well-known/oauth-protected-resource' ||
+    url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
+    url.pathname === '/.well-known/oauth-protected-resource/mcp/'
+  ) {
+    return handleProtectedResourceMetadata(request);
+  }
+
+  if (
+    url.pathname === '/.well-known/oauth-authorization-server' ||
+    url.pathname === '/.well-known/openid-configuration'
+  ) {
+    return handleAuthorizationServerMetadata(request);
+  }
+
+  if (url.pathname === '/oauth/register') {
+    return handleOAuthRegister(request, env);
+  }
+
+  if (url.pathname === '/oauth/token') {
+    return handleOAuthToken(request, env);
+  }
+
+  if (url.pathname === '/oauth/revoke') {
+    return handleOAuthRevoke(request, env);
+  }
+
+  if (url.pathname === '/api/health') {
+    return jsonResponse({
+      status: 'Online',
+      service: 'zwift-victims-worker',
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (url.pathname.startsWith('/api/') && isForbiddenCrossOrigin(request, url)) {
+    return jsonResponse({ error: 'forbidden_origin' }, 403);
+  }
+
+  if (url.pathname === '/api/mcp/oauth/client-info') {
+    return handleOAuthClientInfoApi(request, env);
+  }
+
+  if (url.pathname === '/api/mcp/oauth/approve') {
+    return handleOAuthApproveApi(request, env);
+  }
+
+  if (url.pathname === '/api/mcp/tokens' || url.pathname.startsWith('/api/mcp/tokens/')) {
+    return handleMcpTokensApi(request, env, url.pathname.slice('/api/mcp/tokens'.length));
+  }
+
+  if (url.pathname === '/api/zwift/auth/token') return handleToken(request, url);
+  if (url.pathname === '/api/zwift/auth/logout') return handleLogout(request, url);
+
+  const fitMatch = url.pathname.match(/^\/api\/zwift\/activities\/(\d+)\/fit$/);
+  if (fitMatch) {
+    return handleActivityFit(request, fitMatch[1], url.searchParams);
+  }
+
+  const fitnessDataMatch = url.pathname.match(/^\/api\/zwift\/activities\/(\d+)\/fitness-data$/);
+  if (fitnessDataMatch) {
+    return handleActivityFitnessData(request, fitnessDataMatch[1], url.searchParams);
+  }
+
+  if (url.pathname.startsWith('/api/zwift/')) {
+    return handleCoreApi(request, url.pathname.slice('/api/zwift'.length), url.searchParams);
+  }
+
+  if (url.pathname.startsWith('/api/zwiftpower/')) {
+    return handleZwiftPower(request, url.pathname.slice('/api/zwiftpower'.length), url);
+  }
+
+  if (url.pathname.startsWith('/api/zwiftracing/')) {
+    return handleZwiftRacing(
+      request,
+      url.pathname.slice('/api/zwiftracing'.length),
+      url.searchParams,
+    );
+  }
+
+  if (url.pathname.startsWith('/api/')) return jsonResponse({ error: 'not_found' }, 404);
+
+  // Fallback to serving the static React PWA assets
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-
-    if (url.pathname === '/mcp' || url.pathname === '/mcp/') {
-      return handleMcpEndpoint(request, env);
-    }
-
-    if (
-      url.pathname === '/.well-known/oauth-protected-resource' ||
-      url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
-      url.pathname === '/.well-known/oauth-protected-resource/mcp/'
-    ) {
-      return handleProtectedResourceMetadata(request);
-    }
-
-    if (
-      url.pathname === '/.well-known/oauth-authorization-server' ||
-      url.pathname === '/.well-known/openid-configuration'
-    ) {
-      return handleAuthorizationServerMetadata(request);
-    }
-
-    if (url.pathname === '/oauth/register') {
-      return handleOAuthRegister(request, env);
-    }
-
-    if (url.pathname === '/oauth/token') {
-      return handleOAuthToken(request, env);
-    }
-
-    if (url.pathname === '/oauth/revoke') {
-      return handleOAuthRevoke(request, env);
-    }
-
-    if (url.pathname === '/api/health') {
-      return jsonResponse({
-        status: 'Online',
-        service: 'zwift-victims-worker',
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    if (url.pathname.startsWith('/api/') && isForbiddenCrossOrigin(request, url)) {
-      return jsonResponse({ error: 'forbidden_origin' }, 403);
-    }
-
-    if (url.pathname === '/api/mcp/oauth/client-info') {
-      return handleOAuthClientInfoApi(request, env);
-    }
-
-    if (url.pathname === '/api/mcp/oauth/approve') {
-      return handleOAuthApproveApi(request, env);
-    }
-
-    if (url.pathname === '/api/mcp/tokens' || url.pathname.startsWith('/api/mcp/tokens/')) {
-      return handleMcpTokensApi(request, env, url.pathname.slice('/api/mcp/tokens'.length));
-    }
-
-    if (url.pathname === '/api/zwift/auth/token') return handleToken(request, url);
-    if (url.pathname === '/api/zwift/auth/logout') return handleLogout(request, url);
-
-    const fitMatch = url.pathname.match(/^\/api\/zwift\/activities\/(\d+)\/fit$/);
-    if (fitMatch) {
-      return handleActivityFit(request, fitMatch[1], url.searchParams);
-    }
-
-    const fitnessDataMatch = url.pathname.match(/^\/api\/zwift\/activities\/(\d+)\/fitness-data$/);
-    if (fitnessDataMatch) {
-      return handleActivityFitnessData(request, fitnessDataMatch[1], url.searchParams);
-    }
-
-    if (url.pathname.startsWith('/api/zwift/')) {
-      return handleCoreApi(request, url.pathname.slice('/api/zwift'.length), url.searchParams);
-    }
-
-    if (url.pathname.startsWith('/api/zwiftpower/')) {
-      return handleZwiftPower(request, url.pathname.slice('/api/zwiftpower'.length), url);
-    }
-
-    if (url.pathname.startsWith('/api/zwiftracing/')) {
-      return handleZwiftRacing(
-        request,
-        url.pathname.slice('/api/zwiftracing'.length),
-        url.searchParams,
-      );
-    }
-
-    if (url.pathname.startsWith('/api/')) return jsonResponse({ error: 'not_found' }, 404);
-
-    // Fallback to serving the static React PWA assets
-    return env.ASSETS.fetch(request);
+    const response = await routeRequest(request, env, url);
+    return applySecurityHeaders(response, url);
   },
 };
