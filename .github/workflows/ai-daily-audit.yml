@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   audit:
-    uses: jameslac/github-workflows/.github/workflows/ai-daily-audit.yml@5aa1a38ac157185ba6cf8f43619098ed3bdf0a3c # main
-    # Upstream reusable workflow currently omits `on.workflow_call.secrets`;
-    # switch to explicit GEMINI_API_KEY once declared in jameslac/github-workflows.
-    secrets: inherit
+    uses: jameslac/github-workflows/.github/workflows/ai-daily-audit.yml@5cb1ba04c6833d801a6ab73ea59fc1b6ec5c5ad2 # main
+    with:
+      central_ref: "5cb1ba04c6833d801a6ab73ea59fc1b6ec5c5ad2"
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
